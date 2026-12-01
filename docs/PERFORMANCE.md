@@ -136,3 +136,28 @@ temporary outputs live in ignored `build/`; fixture homes are removed.
 The existing `--measure-startup --quick` remains a small packaging diagnostic.
 It stops before inventory necessarily completes and excludes interpreter and
 AppImage mounting; it is insufficient on its own for this investigation.
+
+## Whole-runtime baseline & comparison suite (`scripts/benchmark.py`)
+
+To measure every layer of the runtime in one reproducible pass and diff future
+refactorings against the [December 2026 v0.11.1 baseline](performance/2026-12-01-baseline.md):
+
+```sh
+.venv/bin/python scripts/benchmark.py run \
+  --output build/performance/candidate \
+  --cpus 6,7 \
+  --xvfb /absolute/path/to/existing/Xvfb \
+  --repeats 5 \
+  --appimage dist/LinuxTheming-x86_64.AppImage \
+  --onedir dist/linux-theming/linux-theming
+```
+
+Select subsets with `--groups` (`imports,boot,ipc,reads,populated,palette,functions,lifecycle,wallpaper,native,bundle,gui,profile`).
+Compare any run against the baseline JSON:
+
+```sh
+.venv/bin/python scripts/benchmark.py compare \
+  docs/performance/evidence/2026-12-01-baseline.json \
+  build/performance/candidate/summary.json \
+  --threshold 5.0
+```
