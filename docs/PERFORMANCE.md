@@ -11,6 +11,9 @@ private **keyfile** backend; they cannot write the user's dconf database.
 
 The [November 2026 investigation](performance/2026-11-15-analysis.md) records the
 measurements, limitations, implemented changes and follow-up decisions.
+The [December 2026 `v0.11.1` runtime baseline](performance/2026-12-01-baseline.md)
+and its compact evidence [2026-12-01-baseline.json](performance/evidence/2026-12-01-baseline.json)
+record the whole-runtime baseline produced by `scripts/benchmark.py`.
 
 ## Reproduce a case
 
