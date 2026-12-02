@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import io
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -9,7 +10,9 @@ from pathlib import Path
 _LOCK = threading.RLock()
 _PREVIEWS = OrderedDict()
 _ANALYSES = OrderedDict()
+_PLAN_ANALYSES = OrderedDict()
 MAX_PREVIEWS = 32
+MAX_PLAN_ANALYSES = 16
 
 
 def engine():
@@ -35,16 +38,50 @@ def image_identity(image):
     return digest.hexdigest()
 
 
-def palette(profile, *, cached=False):
-    """Only previews opt into caching. Reviewed plans always recalculate."""
-    if not cached:
+def _read_image(image):
+    if not image:
+        return b"", ""
+    path = Path(image)
+    try:
+        if not path.is_file():
+            raise ValueError("Wallpaper is not a readable file.")
+        data = path.read_bytes()
+    except OSError:
+        raise ValueError("Wallpaper is not a readable file.") from None
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def palette(profile, *, cached=False, _record_plan=False, _reuse_plan=False):
+    """Only previews opt into preview caching. Reviewed plans verify live bytes."""
+    if not cached and not _record_plan and not _reuse_plan:
         return _palette(profile)
     module = engine()
-    try:
-        identity = image_identity(profile["wallpaper"])
-    except OSError as exc:
-        raise ValueError("Wallpaper is not a readable file.") from exc
-    key = (module, profile["wallpaper"], identity, profile["mode"], profile["polarity"])
+    wallpaper = profile["wallpaper"]
+    if not cached:
+        if not wallpaper:
+            return _palette(profile)
+        data, identity = _read_image(wallpaper)
+        plan_key = (module, identity)
+        analysis = None
+        if _reuse_plan:
+            with _LOCK:
+                analysis = _PLAN_ANALYSES.get(plan_key)
+                if analysis is not None:
+                    _PLAN_ANALYSES.move_to_end(plan_key)
+                    analysis = copy.deepcopy(analysis)
+        if analysis is None:
+            try:
+                analysis = module.Analysis(io.BytesIO(data))
+            except Exception as exc:
+                raise ValueError(f"Cannot read wallpaper: {exc}") from exc
+            with _LOCK:
+                _PLAN_ANALYSES[plan_key] = copy.deepcopy(analysis)
+                while len(_PLAN_ANALYSES) > MAX_PLAN_ANALYSES:
+                    _PLAN_ANALYSES.popitem(last=False)
+        return _palette(profile, analysis=analysis)
+
+    data, identity = _read_image(wallpaper)
+    key = (module, wallpaper, identity, profile["mode"], profile["polarity"])
     with _LOCK:
         if key in _PREVIEWS:
             _PREVIEWS.move_to_end(key)
@@ -55,25 +92,20 @@ def palette(profile, *, cached=False):
         if analysis is not None:
             _ANALYSES.move_to_end(analysis_key)
             analysis = copy.deepcopy(analysis)
-    if analysis is None and profile["wallpaper"]:
+    if analysis is None and wallpaper:
         try:
-            analysis = module.Analysis(profile["wallpaper"])
+            analysis = module.Analysis(io.BytesIO(data))
         except Exception as exc:
             raise ValueError(f"Cannot read wallpaper: {exc}") from exc
     value = _palette(profile, analysis=analysis)
-    try:
-        unchanged = identity == image_identity(profile["wallpaper"])
-    except OSError:
-        unchanged = False
-    if unchanged:
-        with _LOCK:
-            _PREVIEWS[key] = copy.deepcopy(value)
-            if analysis is not None:
-                _ANALYSES[analysis_key] = copy.deepcopy(analysis)
-                while len(_ANALYSES) > MAX_PREVIEWS:
-                    _ANALYSES.popitem(last=False)
-            while len(_PREVIEWS) > MAX_PREVIEWS:
-                _PREVIEWS.popitem(last=False)
+    with _LOCK:
+        _PREVIEWS[key] = copy.deepcopy(value)
+        if analysis is not None:
+            _ANALYSES[analysis_key] = copy.deepcopy(analysis)
+            while len(_ANALYSES) > MAX_PREVIEWS:
+                _ANALYSES.popitem(last=False)
+        while len(_PREVIEWS) > MAX_PREVIEWS:
+            _PREVIEWS.popitem(last=False)
     return value
 
 

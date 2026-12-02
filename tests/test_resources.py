@@ -73,3 +73,80 @@ class ResourceTests(unittest.TestCase):
         (self.root / "ui-resources.json").write_text(json.dumps({"version": 1, "prefix": "/linux-theming/" + "a" * 64}))
         with self.assertRaises(ValueError):
             resources.bundle_url(self.root)
+
+    def test_precompiled_qmlc_loads_without_writing_disk_cache(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import shutil
+        from unittest.mock import patch
+
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtQml import QQmlApplicationEngine
+        from shiboken6 import delete
+
+        from linux_theming import resources
+
+        app = QGuiApplication.instance() or QGuiApplication([])
+        self.assertIsNotNone(app)
+        source = self.source("compiled-input", "precompiled")
+        output = self.root / "compiled-bundle"
+        metadata = self.builder.build(source, output, self.rcc)
+        self.assertTrue(metadata["compiled"])
+        qmlc = output / "compiled/Main.qmlc"
+        self.assertTrue(qmlc.is_file())
+        self.assertTrue(qmlc.read_bytes().startswith(b"qv4cdata"))
+
+        # Assemble frozen layout: ui/Main.qml + ui/Main.qmlc + ui-resources.json.
+        frozen_dir = self.root / "frozen"
+        ui_dir = frozen_dir / "ui"
+        ui_dir.mkdir(parents=True)
+        shutil.copy2(source / "Main.qml", ui_dir / "Main.qml")
+        shutil.copy2(qmlc, ui_dir / "Main.qmlc")
+        shutil.copy2(output / "ui-resources.json", frozen_dir / "ui-resources.json")
+
+        cache_dir = self.root / "qt-cache"
+        cache_dir.mkdir()
+        url = resources.compiled_url(frozen_dir)
+        self.assertIsNotNone(url)
+        self.assertEqual(url.scheme(), "file")
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_dir)}):
+            engine = QQmlApplicationEngine()
+            try:
+                engine.load(url)
+                self.assertTrue(engine.rootObjects())
+                self.assertEqual(engine.rootObjects()[0].property("marker"), "precompiled")
+            finally:
+                delete(engine)
+        written_qmlc = list(cache_dir.rglob("*.qmlc"))
+        self.assertEqual(written_qmlc, [])
+
+    def test_prepare_shiboken_files_defers_signatures_without_touching_source_env(self):
+        import shutil
+        import subprocess
+        import sys
+
+        import shiboken6
+
+        spec = importlib.util.spec_from_file_location("prepare_shiboken_files", REPO / "packaging/prepare-shiboken-files.py")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        source_pkg = Path(shiboken6.__file__).parent
+        self.assertFalse((source_pkg / "files.dir").exists())
+
+        staged_pkg = self.root / "staged/shiboken6"
+        shutil.copytree(source_pkg, staged_pkg, ignore=shutil.ignore_patterns("files.dir"))
+        files_dir = helper.prepare(staged_pkg / "files.dir", python_bin=sys.executable, shiboken_dir=staged_pkg)
+        self.assertFalse((source_pkg / "files.dir").exists())
+        self.assertTrue((files_dir / "shibokensupport/signature/__pycache__").is_dir())
+
+        probe = (
+            "import sys; "
+            "from PySide6.QtCore import QUrl; "
+            "before = 'shibokensupport.signature.parser' in sys.modules; "
+            "doc = QUrl.__doc__ or ''; "
+            "after = 'shibokensupport.signature.parser' in sys.modules; "
+            "print(before, after, 'QUrl' in doc)"
+        )
+        env = dict(os.environ, PYTHONPATH=str(staged_pkg.parent))
+        result = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "False True True")

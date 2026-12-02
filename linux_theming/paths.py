@@ -43,3 +43,17 @@ class Paths:
 
     def ownership(self, component):
         return self.config / APP_ID / f"ownership/{component}.json"
+
+
+def safe_parents(path, config_root):
+    """Ensure writes stay inside `config_root` without following nested directory symlinks."""
+    if not path.is_absolute() or not path.is_relative_to(config_root):
+        raise ValueError(f"Configuration must be inside {config_root}: {path}")
+    parent = path.parent
+    while parent != config_root:
+        if parent.is_symlink():
+            raise ValueError(f"Directory is a symlink: {parent}. Use a regular integration "
+                             "directory before managing it; its target will not be modified.")
+        if parent.exists() and not parent.is_dir():
+            raise ValueError(f"Not a directory: {parent}")
+        parent = parent.parent

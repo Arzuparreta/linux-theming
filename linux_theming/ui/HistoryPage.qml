@@ -7,11 +7,11 @@ ListView {
     objectName: "historyList"
     required property QtObject controller
     required property string latestActive
-    readonly property var s: controller.viewState
-    readonly property var overview: controller.overview
+    property var s: controller.viewState
+    property var overview: controller.overview
     signal previewRequested(string wallpaper, string polarity, string mode)
     spacing: 10
-    model: page.overview.history
+    model: page.visible ? page.overview.history : []
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
     clip: true

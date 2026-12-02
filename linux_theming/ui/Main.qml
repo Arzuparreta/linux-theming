@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 
 ApplicationWindow {
     id: window
@@ -15,10 +14,11 @@ ApplicationWindow {
     property bool dailyMode: false
     property int page: 0
     onPageChanged: {
-        if (page === 1) applicationsLoader.active = true
-        if (page === 2) historyLoader.active = true
+        if (page === 1) applicationsLoader.ensure()
+        if (page === 2) historyLoader.ensure()
     }
-    readonly property bool canNavigate: !s.busy && s.loaded && !reviewDialog.visible && !inspector.visible && !exportDialog.visible && !connectionDialog.visible && !accessDialog.visible && !activationDialog.visible && !shortcutsDialog.visible && !updateDialog.visible && !moreMenu.visible && !wallpaperPicker.visible && !folderPicker.visible && !exportPicker.visible
+    function shown(loader) { return !!(loader.item && loader.item.visible) }
+    readonly property bool canNavigate: !s.busy && s.loaded && !shown(reviewLoader) && !shown(inspectorLoader) && !shown(exportLoader) && !shown(connectionLoader) && !shown(accessLoader) && !shown(activationLoader) && !shown(shortcutsLoader) && !shown(updateLoader) && !moreMenu.visible && !(filePickersLoader.item && filePickersLoader.item.anyVisible)
     onDailyModeChanged: {
         if (dailyMode) page = 0
         if (dailyMode && canNavigate) Qt.callLater(themePage.focusSearch)
@@ -60,14 +60,17 @@ ApplicationWindow {
     onClosing: function(close) {
         if (s.busy) { close.accepted = false; controller.explainBusyClose() }
         // Never quit halfway through replacing the AppImage; cancel or wait.
-        else if (s.update.status === "working") { close.accepted = false; updateDialog.open() }
+        else if (s.update.status === "working") { close.accepted = false; openUpdates() }
     }
-    function openUpdates() { updateDialog.open() }
-
-    function openWallpaperPicker() { if (controller.navigationFolderUrl) wallpaperPicker.currentFolder = controller.navigationFolderUrl; wallpaperPicker.open() }
-    function closeWallpaperPicker() { wallpaperPicker.close() }
-    function openFolderPicker() { if (controller.navigationFolderUrl) folderPicker.currentFolder = controller.navigationFolderUrl; folderPicker.open() }
-    function closeFolderPicker() { folderPicker.close() }
+    function openUpdates() { updateLoader.ensure(); updateLoader.item.open() }
+    function openAccessDialog() { controller.refreshLauncher(); accessLoader.ensure(); accessLoader.item.open() }
+    function openActivation() { activationLoader.ensure(); activationLoader.item.open() }
+    function openShortcuts() { shortcutsLoader.ensure(); shortcutsLoader.item.open() }
+    function openWallpaperPicker() { filePickersLoader.ensure(); filePickersLoader.item.openWallpaper(controller.navigationFolderUrl) }
+    function closeWallpaperPicker() { if (filePickersLoader.item) filePickersLoader.item.closeWallpaper() }
+    function openFolderPicker() { filePickersLoader.ensure(); filePickersLoader.item.openFolder(controller.navigationFolderUrl) }
+    function closeFolderPicker() { if (filePickersLoader.item) filePickersLoader.item.closeFolder() }
+    function openExportPicker() { filePickersLoader.ensure(); filePickersLoader.item.openExport() }
     function setDailyMode(enabled) { dailyMode = enabled }
     function fileName(path) { return path ? path.split("/").pop() : "" }
     function evidence(c) {
@@ -76,7 +79,7 @@ ApplicationWindow {
              + (c.current_session ? " · Active session" : "")
              + (c.managed ? " · Uses the palette" : "")
     }
-    function inspect(c) { inspected = c; inspector.open() }
+    function inspect(c) { inspected = c; inspectorLoader.ensure(); inspectorLoader.item.open() }
     function sessionName() {
         const active = overview.components.find(c => c.current_session)
         const desktop = active ? active.name : overview.session.desktop
@@ -87,23 +90,31 @@ ApplicationWindow {
         switch (s.problem.action) {
         case "image": openWallpaperPicker(); break
         case "folder": openFolderPicker(); break
-        case "save": exportPicker.open(); break
+        case "save": openExportPicker(); break
         case "review": controller.review(); break
         case "history": page = 2; break
         case "copy": controller.copyText(s.problem.command); break
-        case "access": controller.refreshLauncher(); accessDialog.open(); break
+        case "access": openAccessDialog(); break
         default: controller.refresh()
         }
     }
-    function openExport() { exportDialog.open(); if (!s.exportText && exportFormat.count > 0) controller.renderExport(exportFormat.model[Math.max(0, exportFormat.currentIndex)].id) }
+    function openExport(component) { exportLoader.ensure(); exportLoader.item.openAndRender(component) }
 
     Connections {
         target: window.controller
         function onChanged() {
-            if (s.connection.id && !connectionDialog.visible) connectionDialog.open()
-            if (!s.connection.id && connectionDialog.visible) connectionDialog.close()
-            if (s.review.kind && !reviewDialog.visible) reviewDialog.open()
-            if (!s.review.kind && reviewDialog.visible) reviewDialog.close()
+            if (s.connection.id) {
+                connectionLoader.ensure()
+                if (!connectionLoader.item.visible) connectionLoader.item.open()
+            } else if (connectionLoader.item && connectionLoader.item.visible) {
+                connectionLoader.item.close()
+            }
+            if (s.review.kind) {
+                reviewLoader.ensure()
+                if (!reviewLoader.item.visible) reviewLoader.item.open()
+            } else if (reviewLoader.item && reviewLoader.item.visible) {
+                reviewLoader.item.close()
+            }
         }
     }
     Shortcut { sequence: "Ctrl+Return"; enabled: window.canNavigate && !recoveryNeeded; onActivated: controller.review() }
@@ -118,29 +129,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+1"; enabled: window.canNavigate; onActivated: page = 0 }
     Shortcut { sequence: "Ctrl+2"; enabled: window.canNavigate; onActivated: page = 1 }
     Shortcut { sequence: "Ctrl+3"; enabled: window.canNavigate; onActivated: page = 2 }
-    Shortcut { sequences: ["F1", "Ctrl+?"]; enabled: window.canNavigate; onActivated: shortcutsDialog.open() }
-    FileDialog {
-        id: wallpaperPicker
-        objectName: "wallpaperPicker"
-        options: FileDialog.DontUseNativeDialog
-        title: "Choose an image for the palette"
-        nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)", "All files (*)"]
-        onAccepted: controller.chooseWallpaper(selectedFile.toString())
-    }
-    FolderDialog {
-        id: folderPicker
-        objectName: "wallpaperFolderPicker"
-        options: FolderDialog.DontUseNativeDialog
-        title: "Choose a folder of images"
-        onAccepted: controller.chooseFolder(selectedFolder.toString())
-    }
-    FileDialog {
-        id: exportPicker
-        options: FileDialog.DontUseNativeDialog
-        title: "Save a new theme file"
-        fileMode: FileDialog.SaveFile
-        defaultSuffix: "conf"
-        onAccepted: controller.saveExport(selectedFile.toString())
+    Shortcut { sequences: ["F1", "Ctrl+?"]; enabled: window.canNavigate; onActivated: window.openShortcuts() }
+    Loader {
+        id: filePickersLoader
+        function ensure() { if (!item) setSource(Qt.resolvedUrl("FilePickers.qml"), { controller: window.controller }) }
     }
 
     ColumnLayout {
@@ -249,7 +241,7 @@ ApplicationWindow {
                 }
                 Command {
                     objectName: "updateIndicator"
-                    visible: (s.update.status === "available" || s.update.status === "installed") && !updateDialog.visible
+                    visible: (s.update.status === "available" || s.update.status === "installed") && !window.shown(updateLoader)
                     compact: true
                     quiet: true
                     text: s.update.status !== "installed" ? "Update " + s.update.version
@@ -257,7 +249,7 @@ ApplicationWindow {
                     Accessible.description: s.update.status === "installed"
                         ? "Linux Theming " + s.update.installed + " is installed; restart to use it"
                         : "Linux Theming " + s.update.version + " is available. Review the update before anything is downloaded."
-                    onClicked: updateDialog.open()
+                    onClicked: window.openUpdates()
                 }
                 Command {
                     id: moreButton
@@ -271,10 +263,10 @@ ApplicationWindow {
                         y: moreButton.height + 4
                         x: moreButton.width - width
                         MenuItem { text: "Export theme file…"; enabled: !s.busy && !!(s.palette || ({})).special; onTriggered: window.openExport() }
-                        MenuItem { text: "Menu entry and shortcut…"; enabled: !s.busy; onTriggered: { controller.refreshLauncher(); accessDialog.open() } }
-                        MenuItem { objectName: "checkForUpdates"; text: "Check for updates…"; onTriggered: updateDialog.open() }
+                        MenuItem { text: "Menu entry and shortcut…"; enabled: !s.busy; onTriggered: window.openAccessDialog() }
+                        MenuItem { objectName: "checkForUpdates"; text: "Check for updates…"; onTriggered: window.openUpdates() }
                         MenuSeparator {}
-                        MenuItem { text: "Keyboard shortcuts    F1"; onTriggered: shortcutsDialog.open() }
+                        MenuItem { text: "Keyboard shortcuts    F1"; onTriggered: window.openShortcuts() }
                     }
                 }
             }
@@ -282,31 +274,33 @@ ApplicationWindow {
         }
 
         // Messages that need attention appear above every page.
-        ColumnLayout {
+        Loader {
+            id: bannersLoader
+            readonly property bool needed: window.recoveryNeeded || !!s.error || !!s.notice
+            function syncSource() {
+                if (needed && !item) {
+                    setSource(Qt.resolvedUrl("MessageBanners.qml"), {
+                        s: window.s,
+                        recoveryNeeded: window.recoveryNeeded,
+                        problemDetails: window.problemDetails
+                    })
+                }
+            }
             Layout.fillWidth: true
             Layout.leftMargin: 20
             Layout.rightMargin: 20
-            Layout.topMargin: visible ? 14 : 0
-            spacing: 8
-            visible: window.recoveryNeeded || !!s.error || !!s.notice
-            Banner {
-                Layout.fillWidth: true
-                visible: window.recoveryNeeded
-                tone: "danger"
-                title: "An earlier change was interrupted"
-                body: "Recover it before applying another theme. Recovery shows exactly what will be restored."
-                Command { text: "Open recovery"; onClicked: window.page = 2 }
-            }
-            Banner {
-                objectName: "messageBanner"
-                Layout.fillWidth: true
-                visible: !!s.error || !!s.notice
-                tone: s.error ? "danger" : "success"
-                title: s.error ? s.problem.title || "Something needs attention" : s.notice
-                body: s.error ? (s.problem.body || "") + (problemDetails ? "\n\n" + s.error : "") : ""
-                Command { visible: !!s.error; compact: true; text: s.problem.label || "Check again"; onClicked: handleProblem(); enabled: !s.busy }
-                Command { visible: !!s.error; compact: true; quiet: true; text: problemDetails ? "Hide details" : "Details"; onClicked: problemDetails = !problemDetails }
-                Command { visible: !s.error && s.activation.length > 0; compact: true; text: "How to see the colors…"; onClicked: activationDialog.open() }
+            Layout.topMargin: needed ? 14 : 0
+            visible: needed
+            onNeededChanged: syncSource()
+            Component.onCompleted: syncSource()
+            onLoaded: {
+                item.s = Qt.binding(function() { return window.s })
+                item.recoveryNeeded = Qt.binding(function() { return window.recoveryNeeded })
+                item.problemDetails = Qt.binding(function() { return window.problemDetails })
+                item.openRecoveryRequested.connect(function() { window.page = 2 })
+                item.handleProblemRequested.connect(window.handleProblem)
+                item.toggleProblemDetailsRequested.connect(function() { window.problemDetails = !window.problemDetails })
+                item.openActivationRequested.connect(window.openActivation)
             }
         }
 
@@ -320,6 +314,9 @@ ApplicationWindow {
             ThemePage {
                 id: themePage
                 controller: window.controller
+                s: window.s
+                overview: window.overview
+                folder: window.imageFolder
                 onImageRequested: window.openWallpaperPicker()
                 onFolderRequested: window.openFolderPicker()
                 onApplicationsRequested: window.page = 1
@@ -328,19 +325,37 @@ ApplicationWindow {
             }
             Loader {
                 id: applicationsLoader
-                active: false
-                sourceComponent: ApplicationsPage {
-                    controller: window.controller
-                    onDetailsRequested: function(component) { window.inspect(component) }
+                function ensure() {
+                    if (!item) setSource(Qt.resolvedUrl("ApplicationsPage.qml"), {
+                        controller: window.controller,
+                        s: window.s,
+                        overview: window.overview
+                    })
+                }
+                onLoaded: {
+                    item.s = Qt.binding(function() { return window.s })
+                    item.overview = Qt.binding(function() { return window.overview })
+                    item.detailsRequested.connect(window.inspect)
                 }
             }
             Loader {
                 id: historyLoader
-                active: false
-                sourceComponent: HistoryPage {
-                    controller: window.controller
-                    latestActive: window.latestActive
-                    onPreviewRequested: function(wallpaper, polarity, mode) { window.controller.previewTheme(wallpaper, polarity, mode); window.page = 0 }
+                function ensure() {
+                    if (!item) setSource(Qt.resolvedUrl("HistoryPage.qml"), {
+                        controller: window.controller,
+                        latestActive: window.latestActive,
+                        s: window.s,
+                        overview: window.overview
+                    })
+                }
+                onLoaded: {
+                    item.latestActive = Qt.binding(function() { return window.latestActive })
+                    item.s = Qt.binding(function() { return window.s })
+                    item.overview = Qt.binding(function() { return window.overview })
+                    item.previewRequested.connect(function(wallpaper, polarity, mode) {
+                        window.controller.previewTheme(wallpaper, polarity, mode)
+                        window.page = 0
+                    })
                 }
             }
         }
@@ -462,241 +477,139 @@ ApplicationWindow {
         }
     }
 
-    ConnectionDialog {
-        id: connectionDialog
-        controller: window.controller
-        windowWidth: window.width
-        windowHeight: window.height
-        onExportRequested: function(component) {
-            controller.cancelConnection()
-            exportDialog.open()
-            controller.renderExport(component)
+    Loader {
+        id: connectionLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("ConnectionDialog.qml"), {
+                controller: window.controller,
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
+            item.exportRequested.connect(function(component) {
+                window.controller.cancelConnection()
+                window.openExport(component)
+            })
         }
     }
 
-    ReviewDialog {
-        id: reviewDialog
-        controller: window.controller
-        windowWidth: window.width
-        windowHeight: window.height
-    }
-
-    Sheet {
-        id: inspector
-        objectName: "inspector"
-        width: Math.min(window.width - 40, 720)
-        height: Math.min(window.height - 40, 640)
-        title: (inspected.name || "Application") + " details"
-        subtitle: evidence(inspected)
-        contentItem: ColumnLayout {
-            spacing: 14
-            ScrollView {
-                id: inspectorScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                contentWidth: availableWidth
-                clip: true
-                ColumnLayout {
-                    width: inspectorScroll.availableWidth
-                    spacing: 12
-                    Body {
-                        Layout.fillWidth: true
-                        color: Theme.text
-                        text: inspected.id === "swaybg" ? "Turn on the switch in Applications to configure Sway's background for your next manual reload. No running process is replaced."
-                            : inspected.category === "Wallpaper" ? "Wallpaper changes are chosen on the Theme page. The compatible method is detected during review; an installed tool alone does not establish support."
-                            : inspected.supported ? "Use the switch in Applications to connect it. These details are read-only." : "Detected only. Theme changes for this application are not supported yet." }
-                    Body { Layout.fillWidth: true; visible: !!text; text: inspected.capability || "" }
-                    Text { text: "Configuration files"; color: Theme.text; font.pixelSize: Theme.body; font.weight: Font.DemiBold; visible: (inspected.configs || []).length > 0 }
-                    Repeater {
-                        model: inspected.configs || []
-                        Body { required property var modelData; Layout.fillWidth: true; text: modelData.path + (modelData.symlink ? " → " + modelData.target : "") + (modelData.exists ? "" : " (missing)"); font.family: Theme.mono; font.pixelSize: Theme.caption }
-                    }
-                    Repeater {
-                        model: (inspected.configuration || ({})).issues || []
-                        Body { required property string modelData; Layout.fillWidth: true; text: modelData; color: Theme.danger }
-                    }
-                    Text { visible: !!inspected.supported; text: "Existing color settings"; color: Theme.text; font.pixelSize: Theme.body; font.weight: Font.DemiBold }
-                    Body { visible: !!inspected.supported && !((inspected.configuration || ({})).sources || []).length; text: "None found in the usual configuration files." }
-                    Repeater {
-                        model: (inspected.configuration || ({})).sources || []
-                        Body { required property var modelData; Layout.fillWidth: true; text: modelData.path + ":" + modelData.line + "\n" + modelData.directive + " " + modelData.value + (modelData.target ? "\n→ " + modelData.target : ""); font.family: Theme.mono; font.pixelSize: Theme.caption }
-                    }
-                    Body { Layout.fillWidth: true; text: (inspected.configuration || ({})).scope || "Checked usual paths and your own processes only."; font.pixelSize: Theme.caption; color: Theme.textFaint }
-                }
-            }
-            Command { text: "Done"; Layout.alignment: Qt.AlignRight; onClicked: inspector.close() }
+    Loader {
+        id: reviewLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("ReviewDialog.qml"), {
+                controller: window.controller,
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
         }
     }
 
-    Sheet {
-        id: activationDialog
-        width: Math.min(680, window.width - 40)
-        height: Math.min(560, window.height - 40)
-        title: "How to see the new colors"
-        subtitle: "Configuration was saved. Native watchers and confirmed i3 reloads are listed separately; other running appearances are unverified."
-        contentItem: ColumnLayout {
-            spacing: 12
-            ScrollView {
-                id: activationScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                contentWidth: availableWidth
-                clip: true
-                ColumnLayout {
-                    width: activationScroll.availableWidth
-                    spacing: 8
-                    Repeater {
-                        model: s.activation
-                        Rectangle {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: activationRow.implicitHeight + 22
-                            radius: Theme.radius
-                            color: Theme.raised
-                            ColumnLayout {
-                                id: activationRow
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.margins: 14
-                                spacing: 4
-                                RowLayout {
-                                    Text { text: modelData.name; color: Theme.text; font.pixelSize: Theme.body; font.weight: Font.DemiBold }
-                                    Chip {
-                                        text: modelData.runtime === "activated" ? "Updated" : modelData.runtime === "failed" ? "Needs reload" : "Saved"
-                                        tone: modelData.runtime === "failed" ? "warning" : "accent"
-                                        iconName: modelData.runtime === "failed" ? "alert" : "check"
-                                    }
-                                }
-                                Body { Layout.fillWidth: true; text: modelData.message; font.pixelSize: Theme.caption + 1 }
-                            }
-                        }
-                    }
-                }
-            }
-            Command { text: "Close"; Layout.alignment: Qt.AlignRight; onClicked: activationDialog.close() }
+    Loader {
+        id: inspectorLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("InspectorDialog.qml"), {
+                inspected: window.inspected,
+                subtitleText: window.evidence(window.inspected),
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.inspected = Qt.binding(function() { return window.inspected })
+            item.subtitleText = Qt.binding(function() { return window.evidence(window.inspected) })
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
         }
     }
 
-    UpdateDialog {
-        id: updateDialog
-        controller: window.controller
-        windowWidth: window.width
-        windowHeight: window.height
-        onRestartRequested: controller.restartAfterUpdate(window.dailyMode)
-    }
-
-    Sheet {
-        id: accessDialog
-        objectName: "accessDialog"
-        width: Math.min(660, window.width - 40)
-        height: Math.min(window.height - 40, implicitHeight)
-        title: "Menu entry and shortcut"
-        subtitle: "Add a reversible entry to your application menu. Choose your own shortcut in your desktop's keyboard settings; no key binding is changed here."
-        contentItem: ColumnLayout {
-            spacing: 14
-            Banner { Layout.fillWidth: true; visible: !!s.launcher.error; tone: "warning"; title: s.launcher.error || "" }
-            Banner {
-                Layout.fillWidth: true
-                visible: !!s.launcher.repair_needed
-                tone: "warning"
-                title: "The menu entry needs repair"
-                body: s.launcher.available
-                      ? "Choose Update entry to make the menu use this copy of Linux Theming. Update any keyboard shortcut in your desktop settings using the command below."
-                      : "Open this AppImage from its stable location and choose Update entry."
-            }
-            Command { visible: !!s.launcher.interrupted; text: "Recover interrupted menu change…"; onClicked: { accessDialog.close(); controller.recoverLauncher() } }
-            Body { Layout.fillWidth: true; text: "Use this command for a keyboard shortcut. It opens Linux Theming ready to change the theme; opening it again brings the existing window forward where your desktop allows it." }
-            Code { objectName: "shortcutCommand"; Layout.fillWidth: true; Layout.preferredHeight: 64; text: s.launcher.command || "Open the AppImage from a stable location to register a menu entry." }
-            RowLayout {
-                Command { objectName: "copyShortcutCommand"; text: "Copy command"; compact: true; enabled: !!s.launcher.command; onClicked: controller.copyText(s.launcher.command) }
-                Item { Layout.fillWidth: true }
-            }
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
-            RowLayout {
-                Command { text: "Close"; onClicked: accessDialog.close() }
-                Item { Layout.fillWidth: true }
-                Command { objectName: "removeLauncher"; text: "Remove entry…"; danger: true; enabled: !s.busy && !!s.launcher.registered; onClicked: { accessDialog.close(); controller.reviewLauncher(true) } }
-                Command { objectName: "registerLauncher"; text: s.launcher.registered ? "Update entry…" : "Add to menu…"; primary: true; enabled: !s.busy && !!s.launcher.available; onClicked: { accessDialog.close(); controller.reviewLauncher(false) } }
-            }
+    Loader {
+        id: activationLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("ActivationDialog.qml"), {
+                controller: window.controller,
+                s: window.s,
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.s = Qt.binding(function() { return window.s })
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
         }
     }
 
-    Sheet {
-        id: exportDialog
-        objectName: "exportDialog"
-        width: Math.min(window.width - 40, 760)
-        height: Math.min(window.height - 40, 640)
-        title: "Export theme file"
-        subtitle: "Save or copy a theme file for your own configuration. Exporting does not connect an application or change its settings."
-        contentItem: ColumnLayout {
-            spacing: 12
-            Banner { Layout.fillWidth: true; visible: !!s.notice && exportDialog.visible; tone: "success"; title: s.notice }
-            Banner { Layout.fillWidth: true; visible: !!s.error && exportDialog.visible; tone: "danger"; title: s.problem.title || ""; body: s.problem.body || "" }
-            RowLayout {
-                spacing: 10
-                Text { text: "Format"; color: Theme.textMuted; font.pixelSize: Theme.body }
-                ComboBox {
-                    id: exportFormat
-                    objectName: "exportFormat"
-                    Layout.preferredWidth: 260
-                    model: overview.components.filter(c => c.supported && ["gnome", "xfce"].indexOf(c.id) < 0)
-                    textRole: "name"
-                    enabled: !s.busy
-                    onActivated: controller.renderExport(model[currentIndex].id)
-                }
-                Item { Layout.fillWidth: true }
-            }
-            Code { Layout.fillWidth: true; Layout.fillHeight: true; text: s.exportText || "Choose a format to preview, copy or save." }
-            RowLayout {
-                Item { Layout.fillWidth: true }
-                Command { text: "Close"; enabled: !s.busy; onClicked: exportDialog.close() }
-                Command { text: "Copy"; enabled: !!s.exportText && !s.busy; onClicked: controller.copyText(s.exportText) }
-                Command { text: "Save as…"; primary: true; enabled: !!s.exportText && !s.busy; onClicked: exportPicker.open() }
-            }
+    Loader {
+        id: updateLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("UpdateDialog.qml"), {
+                controller: window.controller,
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
+            item.restartRequested.connect(function() { window.controller.restartAfterUpdate(window.dailyMode) })
         }
     }
 
-    Sheet {
-        id: shortcutsDialog
-        objectName: "shortcutsDialog"
-        width: Math.min(560, window.width - 40)
-        height: Math.min(window.height - 40, implicitHeight)
-        title: "Keyboard shortcuts"
-        subtitle: "Navigating and previewing never applies anything."
-        contentItem: ColumnLayout {
-            spacing: 14
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 2
-                columnSpacing: 20
-                rowSpacing: 8
-                Repeater {
-                    model: [["Ctrl+F", "Search images"], ["↑ ↓", "Browse and preview images"], ["Enter", "Preview the first match or the highlighted image"],
-                            ["Ctrl+Shift+R", "Preview a random image"], ["Alt+D", "Switch dark / light"], ["Alt+M", "Switch image / default colors"],
-                            ["Ctrl+Enter", "Review changes"], ["Alt+Enter", "Apply the open review"], ["Ctrl+Z", "Review undo of the last change"],
-                            ["Ctrl+1 / 2 / 3", "Theme, Applications, History"], ["Ctrl+R", "Check the desktop again"],
-                            ["Escape", "Clear search, cancel a dialog, or close a quick theme change"]]
-                    delegate: Item {
-                        required property var modelData
-                        required property int index
-                        Layout.columnSpan: 2
-                        Layout.fillWidth: true
-                        implicitHeight: 26
-                        Rectangle {
-                            id: keyCap
-                            width: Math.max(110, keyText.implicitWidth + 16)
-                            height: 24
-                            radius: 5
-                            color: Theme.raised
-                            border.color: Theme.borderStrong
-                            Text { id: keyText; anchors.centerIn: parent; text: modelData[0]; color: Theme.text; font.pixelSize: Theme.caption; font.family: Theme.mono }
-                        }
-                        Text { anchors.left: keyCap.right; anchors.leftMargin: 14; anchors.right: parent.right; anchors.verticalCenter: keyCap.verticalCenter; text: modelData[1]; color: Theme.textMuted; font.pixelSize: Theme.body; elide: Text.ElideRight }
-                    }
-                }
-            }
-            Command { text: "Close"; Layout.alignment: Qt.AlignRight; onClicked: shortcutsDialog.close() }
+    Loader {
+        id: accessLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("AccessDialog.qml"), {
+                controller: window.controller,
+                s: window.s,
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.s = Qt.binding(function() { return window.s })
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
+        }
+    }
+
+    Loader {
+        id: exportLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("ExportDialog.qml"), {
+                controller: window.controller,
+                s: window.s,
+                overview: window.overview,
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.s = Qt.binding(function() { return window.s })
+            item.overview = Qt.binding(function() { return window.overview })
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
+            item.saveRequested.connect(window.openExportPicker)
+        }
+    }
+
+    Loader {
+        id: shortcutsLoader
+        function ensure() {
+            if (!item) setSource(Qt.resolvedUrl("ShortcutsDialog.qml"), {
+                windowWidth: window.width,
+                windowHeight: window.height
+            })
+        }
+        onLoaded: {
+            item.windowWidth = Qt.binding(function() { return window.width })
+            item.windowHeight = Qt.binding(function() { return window.height })
         }
     }
 }

@@ -1341,14 +1341,14 @@ def _split_metric_cases(summary_metrics):
     return cases
 
 
-def run_imports(raw_dir, cpus, repeats, assets_dir):
-    summary = run_worker_group("imports", "tmpfs", Path("/tmp"), assets_dir, raw_dir, cpus, repeats)
+def run_imports(raw_dir, cpus, repeats, assets_dir, tmpfs_root=Path("/tmp")):
+    summary = run_worker_group("imports", "tmpfs", tmpfs_root, assets_dir, raw_dir, cpus, repeats)
     cases = _split_metric_cases(summary)
     for name, metrics in cases.items():
         print(f"  [imports] {name}: median {metrics['wall_ms']['median']:.1f} ms", flush=True)
 
     # Diagnostic -X importtime run (untimed)
-    with tempfile.TemporaryDirectory(prefix="ltb-imptime-", dir="/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ltb-imptime-", dir=tmpfs_root) as tmp:
         root = Path(tmp)
         for d in ("bin", "config", "data", "state", "cache", "runtime", "tmp", ".t3"):
             (root / d).mkdir(exist_ok=True)
@@ -1365,13 +1365,13 @@ def run_imports(raw_dir, cpus, repeats, assets_dir):
     return {"cases": cases, "importtime_top_cumulative": top_cum, "importtime_top_self": top_self}
 
 
-def run_boot(raw_dir, cpus, repeats, assets_dir, appimage=None, onedir=None):
+def run_boot(raw_dir, cpus, repeats, assets_dir, appimage=None, onedir=None, tmpfs_root=Path("/tmp")):
     extra_cfg = {
         "appimage": str(appimage.resolve()) if appimage and appimage.is_file() else None,
         "onedir": str(onedir.resolve()) if onedir and onedir.is_file() else None,
     }
     summary = run_worker_group(
-        "boot", "tmpfs", Path("/tmp"), assets_dir, raw_dir, cpus, repeats, extra_cfg=extra_cfg
+        "boot", "tmpfs", tmpfs_root, assets_dir, raw_dir, cpus, repeats, extra_cfg=extra_cfg
     )
     cases = _split_metric_cases(summary)
     for name, metrics in cases.items():
@@ -1528,7 +1528,9 @@ def run_benchmark(args):
     raw_dir = output / "raw"
     output.mkdir(parents=True, exist_ok=True)
     raw_dir.mkdir(parents=True, exist_ok=True)
-    tmpfs_root = Path("/tmp")
+    tmpfs_root = args.tmpfs_root.resolve()
+    tmpfs_root.mkdir(parents=True, exist_ok=True)
+    tmpfs_str = str(tmpfs_root)
     assets_tmpfs = tmpfs_root / f"ltb-assets-{os.getpid()}"
     assets_disk = raw_dir / "assets"
     try:
@@ -1572,12 +1574,12 @@ def run_benchmark(args):
 
         if "imports" in groups:
             print("[group] imports", flush=True)
-            metadata["groups"]["imports"] = run_imports(raw_dir, cpus, args.repeats, assets_tmpfs)
+            metadata["groups"]["imports"] = run_imports(raw_dir, cpus, args.repeats, assets_tmpfs, tmpfs_root=tmpfs_root)
 
         if "boot" in groups:
             print("[group] boot", flush=True)
             metadata["groups"]["boot"] = run_boot(
-                raw_dir, cpus, args.repeats, assets_tmpfs, appimage=appimage, onedir=onedir
+                raw_dir, cpus, args.repeats, assets_tmpfs, appimage=appimage, onedir=onedir, tmpfs_root=tmpfs_root
             )
 
         if "ipc" in groups:
@@ -1649,7 +1651,7 @@ def run_benchmark(args):
             for img_arg, cname in (("1080.jpg", "1080_jpg"), ("4k.png", "4k_png")):
                 data = run_lab_case(
                     f"wallpaper_{cname}",
-                    ["--scenario", "wallpaper", "--image", img_arg, "--fixture-parent", "/tmp", *rep_arg, *disp],
+                    ["--scenario", "wallpaper", "--image", img_arg, "--fixture-parent", tmpfs_str, *rep_arg, *disp],
                     raw_dir, cpus,
                 )
                 wp_cases[cname] = _normalize_lab_summary(data)
@@ -1659,7 +1661,7 @@ def run_benchmark(args):
             print("[group] native", flush=True)
             data = run_lab_case(
                 "native_gnome_terminal",
-                ["--scenario", "native", "--fixture-parent", "/tmp", *rep_arg],
+                ["--scenario", "native", "--fixture-parent", tmpfs_str, *rep_arg],
                 raw_dir, cpus,
             )
             metadata["groups"]["native"] = {"cases": {"gnome_terminal": _normalize_lab_summary(data)}}
@@ -1667,25 +1669,25 @@ def run_benchmark(args):
         if "bundle" in groups:
             print("[group] bundle", flush=True)
             bundle_specs = [
-                ("source_quick_cold_tmpfs", ["--startup-only", "--library", "0", "--fixture-parent", "/tmp", *disp]),
-                ("source_quick_warm_tmpfs", ["--startup-only", "--library", "0", "--warm-qml-cache", "--fixture-parent", "/tmp", *disp]),
+                ("source_quick_cold_tmpfs", ["--startup-only", "--library", "0", "--fixture-parent", tmpfs_str, *disp]),
+                ("source_quick_warm_tmpfs", ["--startup-only", "--library", "0", "--warm-qml-cache", "--fixture-parent", tmpfs_str, *disp]),
                 ("source_quick_cold_disk", ["--startup-only", "--library", "0", *disp]),
                 ("source_quick_warm_disk", ["--startup-only", "--library", "0", "--warm-qml-cache", *disp]),
-                ("source_center_cold_tmpfs", ["--startup-only", "--library", "0", "--center", "--fixture-parent", "/tmp", *disp]),
+                ("source_center_cold_tmpfs", ["--startup-only", "--library", "0", "--center", "--fixture-parent", tmpfs_str, *disp]),
             ]
             if onedir and onedir.is_file():
                 bundle_specs += [
-                    ("onedir_quick_cold_tmpfs", ["--startup-only", "--library", "0", "--fixture-parent", "/tmp", "--command", str(onedir), *disp]),
-                    ("onedir_quick_warm_tmpfs", ["--startup-only", "--library", "0", "--warm-qml-cache", "--fixture-parent", "/tmp", "--command", str(onedir), *disp]),
+                    ("onedir_quick_cold_tmpfs", ["--startup-only", "--library", "0", "--fixture-parent", tmpfs_str, "--command", str(onedir), *disp]),
+                    ("onedir_quick_warm_tmpfs", ["--startup-only", "--library", "0", "--warm-qml-cache", "--fixture-parent", tmpfs_str, "--command", str(onedir), *disp]),
                 ]
             if appimage and appimage.is_file():
                 bundle_specs += [
-                    ("appimage_fuse_cold_tmpfs", ["--startup-only", "--library", "0", "--fixture-parent", "/tmp", "--command", str(appimage), *disp]),
-                    ("appimage_fuse_warm_tmpfs", ["--startup-only", "--library", "0", "--warm-qml-cache", "--fixture-parent", "/tmp", "--command", str(appimage), *disp]),
+                    ("appimage_fuse_cold_tmpfs", ["--startup-only", "--library", "0", "--fixture-parent", tmpfs_str, "--command", str(appimage), *disp]),
+                    ("appimage_fuse_warm_tmpfs", ["--startup-only", "--library", "0", "--warm-qml-cache", "--fixture-parent", tmpfs_str, "--command", str(appimage), *disp]),
                     ("appimage_fuse_cold_disk", ["--startup-only", "--library", "0", "--command", str(appimage), *disp]),
                     ("appimage_fuse_warm_disk", ["--startup-only", "--library", "0", "--warm-qml-cache", "--command", str(appimage), *disp]),
-                    ("appimage_extract_cold_tmpfs", ["--startup-only", "--library", "0", "--extract-and-run", "--fixture-parent", "/tmp", "--command", str(appimage), *disp]),
-                    ("appimage_extract_warm_tmpfs", ["--startup-only", "--library", "0", "--extract-and-run", "--warm-qml-cache", "--fixture-parent", "/tmp", "--command", str(appimage), *disp]),
+                    ("appimage_extract_cold_tmpfs", ["--startup-only", "--library", "0", "--extract-and-run", "--fixture-parent", tmpfs_str, "--command", str(appimage), *disp]),
+                    ("appimage_extract_warm_tmpfs", ["--startup-only", "--library", "0", "--extract-and-run", "--warm-qml-cache", "--fixture-parent", tmpfs_str, "--command", str(appimage), *disp]),
                 ]
             bundle_cases = {}
             for cname, b_args in bundle_specs:
@@ -1696,13 +1698,13 @@ def run_benchmark(args):
         if "gui" in groups:
             print("[group] gui", flush=True)
             gui_specs = [
-                ("gui_h0_tmpfs", ["--history", "0", "--fixture-parent", "/tmp", *disp], 100),
-                ("gui_h100_tmpfs", ["--history", "100", "--fixture-parent", "/tmp", *disp], 100),
+                ("gui_h0_tmpfs", ["--history", "0", "--fixture-parent", tmpfs_str, *disp], 100),
+                ("gui_h100_tmpfs", ["--history", "100", "--fixture-parent", tmpfs_str, *disp], 100),
                 ("gui_h100_disk", ["--history", "100", *disp], 100),
-                ("gui_h1000_start_tmpfs", ["--history", "1000", "--startup-only", "--library", "0", "--fixture-parent", "/tmp", *disp], 100),
-                ("gui_center_tmpfs", ["--center", "--fixture-parent", "/tmp", *disp], 100),
-                ("gui_managed_warm_tmpfs", ["--managed", "--all-components", "--warm-qml-cache", "--fixture-parent", "/tmp", *disp], 100),
-                ("gui_h100_dual_tmpfs", ["--history", "100", "--fixture-parent", "/tmp", *disp], 200),
+                ("gui_h1000_start_tmpfs", ["--history", "1000", "--startup-only", "--library", "0", "--fixture-parent", tmpfs_str, *disp], 100),
+                ("gui_center_tmpfs", ["--center", "--fixture-parent", tmpfs_str, *disp], 100),
+                ("gui_managed_warm_tmpfs", ["--managed", "--all-components", "--warm-qml-cache", "--fixture-parent", tmpfs_str, *disp], 100),
+                ("gui_h100_dual_tmpfs", ["--history", "100", "--fixture-parent", tmpfs_str, *disp], 200),
             ]
             gui_cases = {}
             for cname, g_args, quota in gui_specs:
@@ -1717,12 +1719,12 @@ def run_benchmark(args):
             print("[group] profile", flush=True)
             prof_cases = {}
             prof_specs = [
-                ("profile_gui", ["--repeats", "1", "--trace", "--profile", "--history", "25", "--fixture-parent", "/tmp", *disp]),
-                ("profile_engine", ["--repeats", "1", "--trace", "--profile", "--scenario", "engine", "--all-components", "--fixture-parent", "/tmp"]),
-                ("profile_native", ["--repeats", "1", "--trace", "--scenario", "native", "--fixture-parent", "/tmp"]),
+                ("profile_gui", ["--repeats", "1", "--trace", "--profile", "--history", "25", "--fixture-parent", tmpfs_str, *disp]),
+                ("profile_engine", ["--repeats", "1", "--trace", "--profile", "--scenario", "engine", "--all-components", "--fixture-parent", tmpfs_str]),
+                ("profile_native", ["--repeats", "1", "--trace", "--scenario", "native", "--fixture-parent", tmpfs_str]),
             ]
             if xvfb:
-                prof_specs.append(("profile_wallpaper", ["--repeats", "1", "--trace", "--scenario", "wallpaper", "--fixture-parent", "/tmp", *disp]))
+                prof_specs.append(("profile_wallpaper", ["--repeats", "1", "--trace", "--scenario", "wallpaper", "--fixture-parent", tmpfs_str, *disp]))
             for cname, p_args in prof_specs:
                 data = run_lab_case(cname, p_args, raw_dir, cpus)
                 prof_dir = raw_dir / f"{cname}-0-profiles"
@@ -1850,6 +1852,7 @@ def main():
     run_p.add_argument("--groups", default="all")
     run_p.add_argument("--appimage", type=Path)
     run_p.add_argument("--onedir", type=Path)
+    run_p.add_argument("--tmpfs-root", type=Path, default=Path("/tmp"))
 
     cmp_p = sub.add_parser("compare", help="Compare two summary.json baseline/candidate files")
     cmp_p.add_argument("baseline", type=Path)

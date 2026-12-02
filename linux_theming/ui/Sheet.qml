@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Dialog {
     id: sheet
     property string subtitle: ""
+    parent: Overlay.overlay
     anchors.centerIn: parent
     modal: true
     padding: 22

@@ -1,8 +1,11 @@
-"""Stable, content-versioned QML URLs for frozen AppImages.
+"""Stable, pre-compiled or content-versioned QML URLs for frozen AppImages.
 
-File URLs inside random AppImage mount directories miss Qt's disk cache on every
-launch. A resource prefix derived from the UI bytes stays stable across mounts
-and changes when any UI resource changes. Source checkouts retain file URLs.
+When pre-compiled ``.qmlc`` bytecode built for the exact Qt runtime sits beside
+each ``.qml`` file inside the bundle, ``file://`` loading uses that bytecode
+directly from the read-only mount without compiling QML or writing to Qt's disk
+cache across random AppImage mount directories. Otherwise it falls back to
+registering the content-versioned ``ui.rcc`` resource bundle. Source checkouts
+retain direct file URLs.
 """
 
 import json
@@ -11,6 +14,29 @@ import sys
 from pathlib import Path
 
 _REGISTERED = set()
+
+
+def compiled_url(directory):
+    """Return a local Main.qml URL when matching pre-compiled .qmlc bytecode is bundled."""
+    from PySide6.QtCore import QUrl, qVersion
+
+    directory = Path(directory)
+    metadata_path = directory / "ui-resources.json"
+    if not metadata_path.is_file():
+        return None
+    try:
+        metadata = json.loads(metadata_path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not metadata.get("compiled"):
+        return None
+    if metadata.get("qt_version") != qVersion():
+        return None
+    main_qml = directory / "ui/Main.qml"
+    main_qmlc = directory / "ui/Main.qmlc"
+    if not (main_qml.is_file() and main_qmlc.is_file()):
+        return None
+    return QUrl.fromLocalFile(str(main_qml))
 
 
 def bundle_url(directory):
@@ -34,5 +60,5 @@ def main_url():
 
     directory = Path(__file__).parent
     if getattr(sys, "frozen", False):
-        return bundle_url(directory)
+        return compiled_url(directory) or bundle_url(directory)
     return QUrl.fromLocalFile(str(directory / "ui/Main.qml"))

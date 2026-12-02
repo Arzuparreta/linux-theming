@@ -6,9 +6,9 @@ import QtQuick.Layouts
 Item {
     id: page
     required property QtObject controller
-    readonly property var s: controller.viewState
-    readonly property var overview: controller.overview
-    readonly property var folder: controller.imageFolder
+    property var s: controller.viewState
+    property var overview: controller.overview
+    property var folder: controller.imageFolder
     readonly property var preview: s.palette || ({})
     readonly property int imageCount: images.count
     readonly property bool narrow: width < 860
@@ -33,6 +33,7 @@ Item {
     }
     // The sixteen terminal colors stay folded into one row until asked for.
     property bool paletteOpen: false
+    onPaletteOpenChanged: if (paletteOpen && !paletteLoader.item) paletteLoader.ensure()
     readonly property var addedApps: s.profile.components.filter(id => s.applied.components.indexOf(id) < 0)
     readonly property var removedApps: s.hasApplied ? s.applied.components.filter(id => s.profile.components.indexOf(id) < 0) : []
     // Show the opened palette down to its actions, and from its row when both fit.
@@ -500,106 +501,37 @@ Item {
                                         }
                                     }
                                 }
-                                                            // The opened palette, directly under its row, with full color
+                                    // The opened palette, directly under its row, with full color
                                     // names when the card is wide enough.
                                     Item {
                                         id: paletteDetails
                                         objectName: "paletteDetails"
                                         visible: page.paletteOpen
                                         Layout.fillWidth: true
-                                        implicitHeight: paletteContent.implicitHeight + 14
-                                        ColumnLayout {
-                                        id: paletteContent
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        anchors.leftMargin: 14
-                                        anchors.rightMargin: 10
-                                        spacing: 10
-                                        GridLayout {
-                                            Layout.fillWidth: true
-                                            columns: 9
-                                            columnSpacing: 4
-                                            rowSpacing: 4
-                                            opacity: page.s.previewing ? 0.55 : 1
-                                            Behavior on opacity { NumberAnimation { duration: 120 } }
-                                            Repeater {
-                                                // Full names, centered over each column, overflow into the short
-                                            // neighbouring names; very narrow cards use abbreviations.
-                                            model: (paletteDetails.width - 102) / 8 < 36 ? ["", "blk", "red", "grn", "yel", "blu", "mag", "cyn", "wht"] : ["", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
-                                                Text {
-                                                    required property string modelData
-                                                    Layout.fillWidth: !!modelData
-                                                    Layout.preferredWidth: modelData ? 10 : 46
-                                                    text: modelData
-                                                    color: Theme.textFaint
-                                                    font.pixelSize: 11
-                                                    horizontalAlignment: Text.AlignHCenter
-                                                    Accessible.ignored: true
-                                                }
+                                        implicitHeight: paletteLoader.item ? paletteLoader.item.implicitHeight + 14 : 0
+                                        Loader {
+                                            id: paletteLoader
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.leftMargin: 14
+                                            anchors.rightMargin: 10
+                                            function ensure() {
+                                                if (!item) setSource(Qt.resolvedUrl("PaletteDetails.qml"), {
+                                                    controller: page.controller,
+                                                    preview: page.preview,
+                                                    busy: !!page.s.busy,
+                                                    previewing: !!page.s.previewing,
+                                                    detailsWidth: paletteDetails.width
+                                                })
                                             }
-                                            Repeater {
-                                                model: 18
-                                                Item {
-                                                    id: cell
-                                                    required property int index
-                                                    readonly property bool label: index % 9 === 0
-                                                    readonly property int colorIndex: index < 9 ? index - 1 : index - 2
-                                                    readonly property color swatch: (page.preview.colors || ({}))["color" + colorIndex] || Theme.raised
-                                                    Layout.fillWidth: !label
-                                                    Layout.preferredWidth: label ? 46 : 10
-                                                    implicitHeight: 24
-                                                    Text {
-                                                        visible: cell.label
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                        text: cell.index === 0 ? "Normal" : "Bright"
-                                                        color: Theme.textFaint
-                                                        font.pixelSize: Theme.caption
-                                                    }
-                                                    Rectangle {
-                                                        visible: !cell.label
-                                                        anchors.fill: parent
-                                                        radius: 4
-                                                        color: cell.swatch
-                                                        border.width: 1
-                                                        border.color: Qt.rgba(1, 1, 1, 0.14)
-                                                        Accessible.role: Accessible.Graphic
-                                                        readonly property string role: ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"][cell.colorIndex % 8] + (cell.colorIndex >= 8 ? ", bright" : "")
-                                                        Accessible.name: "Color " + cell.colorIndex + ", " + role + ": " + cell.swatch + ". Copy"
-                                                        property bool copied: false
-                                                        Timer { id: copiedTimer; interval: 1200; onTriggered: parent.copied = false }
-                                                        HoverHandler { id: swatchHover; cursorShape: Qt.PointingHandCursor }
-                                                        TapHandler { onTapped: { page.controller.copyText(cell.swatch.toString()); parent.copied = true; copiedTimer.restart() } }
-                                                        ToolTip.visible: swatchHover.hovered || copied
-                                                        ToolTip.text: copied ? "Copied " + cell.swatch : role.charAt(0).toUpperCase() + role.slice(1) + " (color " + cell.colorIndex + ") · " + cell.swatch
-                                                        ToolTip.delay: 300
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 8
-                                            Text {
-                                                Layout.fillWidth: true
-                                                text: "Click a color to copy its value."
-                                                color: Theme.textFaint
-                                                font.pixelSize: Theme.caption
-                                                wrapMode: Text.Wrap
-                                            }
-                                            Command {
-                                                objectName: "exportTheme"
-                                                compact: true
-                                                quiet: true
-                                                iconName: "export"
-                                                text: "Export file…"
-                                                enabled: !page.s.busy && !!page.preview.special
-                                                Accessible.description: "Save a theme file for your own configuration. Does not connect an application."
-                                                onClicked: page.exportRequested()
-                                            }
+                                            onLoaded: item.exportRequested.connect(page.exportRequested)
+                                            Binding { target: paletteLoader.item; property: "preview"; value: page.preview; when: paletteLoader.item !== null }
+                                            Binding { target: paletteLoader.item; property: "busy"; value: !!page.s.busy; when: paletteLoader.item !== null }
+                                            Binding { target: paletteLoader.item; property: "previewing"; value: !!page.s.previewing; when: paletteLoader.item !== null }
+                                            Binding { target: paletteLoader.item; property: "detailsWidth"; value: paletteDetails.width; when: paletteLoader.item !== null }
                                         }
                                     }
-                                }
                             }
 
                             SettingsGroup {

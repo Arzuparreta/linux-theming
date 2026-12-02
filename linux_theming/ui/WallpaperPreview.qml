@@ -47,8 +47,8 @@ ColumnLayout {
                 autoTransform: true
                 // Bound decoding in both dimensions, including portrait images.
                 // A stable size avoids repeated decoding during window resizing.
-                sourceSize.width: 2560
-                sourceSize.height: 1440
+                sourceSize.width: 1600
+                sourceSize.height: 900
                 Accessible.role: Accessible.Graphic
                 Accessible.name: "Wallpaper preview"
                 Accessible.description: preview.fill ? "Centered crop in a 16:9 frame" : "Entire image fitted in a 16:9 frame"
@@ -83,21 +83,22 @@ ColumnLayout {
                     anchors.leftMargin: frame.unit * 2
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: frame.unit * 1
-                    Repeater {
-                        model: 4
-                        Rectangle {
-                            required property int index
-                            width: bar.height * 1.1
-                            height: bar.height * 0.7
-                            radius: 2
-                            color: index === 0 ? preview.tone(4, "#9babcc") : "transparent"
-                            Text {
-                                anchors.centerIn: parent
-                                text: parent.index + 1
-                                font.pixelSize: Math.max(7, bar.height * 0.5)
-                                color: parent.index === 0 ? preview.special.background : preview.special.foreground
-                            }
-                        }
+                    Rectangle {
+                        width: bar.height * 1.1; height: bar.height * 0.7; radius: 2
+                        color: preview.tone(4, "#9babcc")
+                        Text { anchors.centerIn: parent; text: "1"; font.pixelSize: Math.max(7, bar.height * 0.5); color: preview.special.background }
+                    }
+                    Rectangle {
+                        width: bar.height * 1.1; height: bar.height * 0.7; radius: 2; color: "transparent"
+                        Text { anchors.centerIn: parent; text: "2"; font.pixelSize: Math.max(7, bar.height * 0.5); color: preview.special.foreground }
+                    }
+                    Rectangle {
+                        width: bar.height * 1.1; height: bar.height * 0.7; radius: 2; color: "transparent"
+                        Text { anchors.centerIn: parent; text: "3"; font.pixelSize: Math.max(7, bar.height * 0.5); color: preview.special.foreground }
+                    }
+                    Rectangle {
+                        width: bar.height * 1.1; height: bar.height * 0.7; radius: 2; color: "transparent"
+                        Text { anchors.centerIn: parent; text: "4"; font.pixelSize: Math.max(7, bar.height * 0.5); color: preview.special.foreground }
                     }
                 }
                 Text {
@@ -111,16 +112,9 @@ ColumnLayout {
                     anchors.rightMargin: frame.unit * 2
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: frame.unit * 1.2
-                    Repeater {
-                        model: [2, 3, 5]
-                        Rectangle {
-                            required property int modelData
-                            width: bar.height * 0.42
-                            height: width
-                            radius: width / 2
-                            color: preview.tone(modelData, preview.special.foreground)
-                        }
-                    }
+                    Rectangle { width: bar.height * 0.42; height: width; radius: width / 2; color: preview.tone(2, preview.special.foreground) }
+                    Rectangle { width: bar.height * 0.42; height: width; radius: width / 2; color: preview.tone(3, preview.special.foreground) }
+                    Rectangle { width: bar.height * 0.42; height: width; radius: width / 2; color: preview.tone(5, preview.special.foreground) }
                 }
             }
 
@@ -152,17 +146,9 @@ ColumnLayout {
                         anchors.leftMargin: term.fontSize * 0.8
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: term.fontSize * 0.45
-                        Repeater {
-                            model: [1, 3, 2]
-                            Rectangle {
-                                required property int modelData
-                                width: term.fontSize * 0.7
-                                height: width
-                                radius: width / 2
-                                color: preview.tone(modelData, "#888888")
-                                opacity: 0.9
-                            }
-                        }
+                        Rectangle { width: term.fontSize * 0.7; height: width; radius: width / 2; color: preview.tone(1, "#888888"); opacity: 0.9 }
+                        Rectangle { width: term.fontSize * 0.7; height: width; radius: width / 2; color: preview.tone(3, "#888888"); opacity: 0.9 }
+                        Rectangle { width: term.fontSize * 0.7; height: width; radius: width / 2; color: preview.tone(2, "#888888"); opacity: 0.9 }
                     }
                     Text {
                         anchors.centerIn: parent
@@ -181,28 +167,22 @@ ColumnLayout {
                     anchors.margins: term.fontSize * 0.9
                     anchors.topMargin: term.fontSize * 0.3
                     spacing: term.fontSize * 0.32
-                    Row {
-                        spacing: term.fontSize * 0.5
-                        Text { text: "❯"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(4, "#9babcc") }
-                        Text { text: "git status"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.special.foreground }
-                    }
-                    Text { text: "On branch main"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.special.foreground }
-                    Text { text: "  modified:  colors.conf"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(3, "#d7bc82") }
-                    Text { text: "  added:     theme.conf"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(2, "#99bd98") }
-                    Text { visible: !term.compact; text: "  deleted:   old.conf"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(1, "#e08a8a") }
-                    Row {
-                        visible: !term.compact
-                        spacing: term.fontSize * 0.5
-                        Text { text: "❯"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(4, "#9babcc") }
-                        Text { text: "ls"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.special.foreground }
-                    }
-                    Row {
-                        visible: !term.compact
-                        spacing: term.fontSize * 0.9
-                        Text { text: "docs/"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(4, "#9babcc"); font.bold: true }
-                        Text { text: "build.sh"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(2, "#99bd98") }
-                        Text { text: "notes.md"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(5, "#c9a0dc") }
-                        Text { text: "link"; font.family: Theme.mono; font.pixelSize: term.fontSize; color: preview.tone(6, "#88c0d0") }
+                    Text {
+                        textFormat: Text.StyledText
+                        font.family: Theme.mono
+                        font.pixelSize: term.fontSize
+                        color: preview.special.foreground
+                        lineHeight: 1.32
+                        text: "<font color='" + preview.tone(4, "#9babcc") + "'>❯</font> git status<br>"
+                            + "On branch main<br>"
+                            + "<font color='" + preview.tone(3, "#d7bc82") + "'>&nbsp;&nbsp;modified:&nbsp;&nbsp;colors.conf</font><br>"
+                            + "<font color='" + preview.tone(2, "#99bd98") + "'>&nbsp;&nbsp;added:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;theme.conf</font>"
+                            + (term.compact ? "" : "<br><font color='" + preview.tone(1, "#e08a8a") + "'>&nbsp;&nbsp;deleted:&nbsp;&nbsp;&nbsp;old.conf</font>"
+                                + "<br><font color='" + preview.tone(4, "#9babcc") + "'>❯</font> ls<br>"
+                                + "<b><font color='" + preview.tone(4, "#9babcc") + "'>docs/</font></b>&nbsp;&nbsp;&nbsp;"
+                                + "<font color='" + preview.tone(2, "#99bd98") + "'>build.sh</font>&nbsp;&nbsp;&nbsp;"
+                                + "<font color='" + preview.tone(5, "#c9a0dc") + "'>notes.md</font>&nbsp;&nbsp;&nbsp;"
+                                + "<font color='" + preview.tone(6, "#88c0d0") + "'>link</font>")
                     }
                     Row {
                         spacing: term.fontSize * 0.5

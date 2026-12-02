@@ -4,15 +4,20 @@ import QtQuick.Layouts
 
 // Choose which applications use the palette. Rows keep their position when a
 // selection changes; only observed activity and availability order them.
-ScrollView {
+ListView {
     id: page
+    objectName: "applicationsList"
     required property QtObject controller
-    readonly property var s: controller.viewState
-    readonly property var overview: controller.overview
+    property var s: controller.viewState
+    property var overview: controller.overview
     property bool showAll: false
     signal detailsRequested(var component)
-    contentWidth: availableWidth
+
+    spacing: 0
     clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    ScrollBar.vertical: ScrollBar {}
+    model: page.visible ? page.visibleComponents : []
 
     function selected(id) { return s.profile.components.indexOf(id) >= 0 }
     function group(c) { return c.running || c.current_session ? 0 : c.installed === true ? 1 : 2 }
@@ -21,6 +26,11 @@ ScrollView {
     readonly property var connecting: overview.components.filter(c => selected(c.id) && !c.managed).map(c => c.name)
     readonly property var restoring: overview.components.filter(c => !selected(c.id) && c.managed).map(c => c.name)
 
+    function revealComponent(componentId) {
+        const idx = visibleComponents.findIndex(c => c.id === componentId)
+        if (idx >= 0) positionViewAtIndex(idx, ListView.Center)
+    }
+
     function description(c) {
         if (c.wallpaper_provider && !c.supported) return "Used by the wallpaper option on the Theme page when it is compatible with your session."
         if (!c.supported) return "Detected only. Theme changes are not supported yet."
@@ -28,8 +38,8 @@ ScrollView {
         return c.capability || ""
     }
 
-    ColumnLayout {
-        width: page.availableWidth - 12
+    header: ColumnLayout {
+        width: page.width - 12
         spacing: 0
         RowLayout {
             Layout.fillWidth: true
@@ -53,114 +63,126 @@ ScrollView {
             body: (page.connecting.length ? "Will use the palette: " + page.connecting.join(", ") + ". " : "")
                 + (page.restoring.length ? "Will get their previous colors back: " + page.restoring.join(", ") + "." : "")
         }
-        Repeater {
-            model: page.visibleComponents
-            ColumnLayout {
-                id: entry
-                required property var modelData
-                required property int index
-                readonly property bool isSelected: page.selected(modelData.id)
-                readonly property bool firstOfGroup: index === 0 || page.group(page.visibleComponents[index - 1]) !== page.group(modelData)
-                Layout.fillWidth: true
-                spacing: 0
-                Text {
-                    visible: entry.firstOfGroup
-                    Layout.topMargin: 22
-                    Layout.bottomMargin: 8
-                    text: ["Running now", "Installed", "Not running or not found"][page.group(entry.modelData)]
-                    color: Theme.textFaint
-                    font.pixelSize: Theme.caption
-                    font.weight: Font.DemiBold
-                    font.capitalization: Font.AllUppercase
-                    font.letterSpacing: 0.6
-                    Accessible.role: Accessible.Heading
-                    Accessible.name: text
-                }
-                Rectangle {
+    }
+
+    delegate: ColumnLayout {
+        id: entry
+        required property var modelData
+        required property int index
+        readonly property bool isSelected: page.selected(modelData.id)
+        readonly property bool firstOfGroup: index === 0 || page.group(page.visibleComponents[index - 1]) !== page.group(modelData)
+        width: ListView.view ? ListView.view.width - 12 : 600
+        spacing: 0
+
+        Text {
+            visible: entry.firstOfGroup
+            Layout.topMargin: 22
+            Layout.bottomMargin: 8
+            text: ["Running now", "Installed", "Not running or not found"][page.group(entry.modelData)]
+            color: Theme.textFaint
+            font.pixelSize: Theme.caption
+            font.weight: Font.DemiBold
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: 0.6
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.bottomMargin: 6
+            implicitHeight: row.implicitHeight + 24
+            radius: Theme.radius
+            color: entry.isSelected ? Theme.raised : Theme.surface
+            border.color: Theme.border
+            RowLayout {
+                id: row
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 16
+                anchors.rightMargin: 12
+                spacing: 14
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.bottomMargin: 6
-                    implicitHeight: row.implicitHeight + 24
-                    radius: Theme.radius
-                    color: entry.isSelected ? Theme.raised : Theme.surface
-                    border.color: Theme.border
-                    RowLayout {
-                        id: row
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 12
-                        spacing: 14
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Flow {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Text {
-                                    text: entry.modelData.name
-                                    color: Theme.text
-                                    font.pixelSize: Theme.bodyLarge + 1
-                                    font.weight: Font.DemiBold
-                                    height: 22
-                                    verticalAlignment: Text.AlignVCenter
-                                    textFormat: Text.PlainText
-                                }
-                                Text {
-                                    text: entry.modelData.category
-                                    color: Theme.textFaint
-                                    font.pixelSize: Theme.caption
-                                    height: 22
-                                    verticalAlignment: Text.AlignVCenter
-                                    rightPadding: 4
-                                }
-                                Chip { visible: !!entry.modelData.current_session; text: "Active session" }
-                                Chip { visible: !!entry.modelData.running && !entry.modelData.current_session; text: "Running" }
-                                Chip { visible: entry.modelData.installed === false; text: "Not found"; tone: "faint" }
-                                Chip { visible: !!entry.modelData.managed; text: "Managed by Linux Theming"; tone: "accent"; iconName: "check" }
-                                Chip { visible: entry.isSelected && !entry.modelData.managed; text: "Will use palette"; tone: "warning" }
-                                Chip { visible: !entry.isSelected && !!entry.modelData.managed; text: "Will restore previous colors"; tone: "warning" }
-                            }
-                            Body {
-                                Layout.fillWidth: true
-                                text: page.description(entry.modelData)
-                                font.pixelSize: Theme.caption + 1
-                            }
-                        }
-                        Command {
-                            objectName: "details-" + entry.modelData.id
-                            compact: true
-                            quiet: true
-                            text: "Details"
-                            iconName: "info"
-                            enabled: !page.s.busy
-                            Accessible.name: "Configuration details for " + entry.modelData.name
-                            onClicked: page.detailsRequested(entry.modelData)
-                        }
-                        Toggle {
-                            visible: !!entry.modelData.supported
-                            objectName: "connect-" + entry.modelData.id
-                            text: entry.modelData.id === "swaybg" ? "Use image" : ["gnome", "xfce"].indexOf(entry.modelData.id) >= 0 ? "Use appearance" : "Use palette"
-                            Layout.preferredWidth: 150
-                            checked: entry.isSelected
-                            enabled: !page.s.busy && page.s.loaded && (entry.modelData.installed !== false || checked)
-                            Accessible.name: text + " in " + entry.modelData.name
-                            onClicked: {
-                                page.controller.selectComponent(entry.modelData.id, !page.selected(entry.modelData.id))
-                                checked = Qt.binding(function() { return page.selected(entry.modelData.id) })
-                            }
+                    spacing: 6
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            text: entry.modelData.name
+                            color: Theme.text
+                            font.pixelSize: Theme.bodyLarge + 1
+                            font.weight: Font.DemiBold
+                            height: 22
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
                         }
                         Text {
-                            visible: !entry.modelData.supported
-                            Layout.preferredWidth: 150
-                            text: entry.modelData.category === "Wallpaper" ? "Automatic wallpaper" : "Detection only"
-                            font.pixelSize: Theme.caption
+                            text: entry.modelData.category
                             color: Theme.textFaint
+                            font.pixelSize: Theme.caption
+                            height: 22
+                            verticalAlignment: Text.AlignVCenter
+                            rightPadding: 4
+                        }
+                        Chip {
+                            visible: !!entry.modelData.current_session || !!entry.modelData.running || entry.modelData.installed === false
+                            text: entry.modelData.current_session ? "Active session"
+                                : entry.modelData.running ? "Running" : "Not found"
+                            tone: entry.modelData.installed === false ? "faint" : "neutral"
+                        }
+                        Chip {
+                            visible: !!entry.modelData.managed || entry.isSelected
+                            text: entry.modelData.managed && !entry.isSelected ? "Will restore previous colors"
+                                : entry.isSelected && !entry.modelData.managed ? "Will use palette"
+                                : "Managed by Linux Theming"
+                            tone: entry.modelData.managed && entry.isSelected ? "accent" : "warning"
+                            iconName: entry.modelData.managed && entry.isSelected ? "check" : ""
                         }
                     }
+                    Body {
+                        Layout.fillWidth: true
+                        text: page.description(entry.modelData)
+                        font.pixelSize: Theme.caption + 1
+                    }
+                }
+                Command {
+                    objectName: "details-" + entry.modelData.id
+                    compact: true
+                    quiet: true
+                    text: "Details"
+                    iconName: "info"
+                    enabled: !page.s.busy
+                    Accessible.name: "Configuration details for " + entry.modelData.name
+                    onClicked: page.detailsRequested(entry.modelData)
+                }
+                Toggle {
+                    visible: !!entry.modelData.supported
+                    objectName: "connect-" + entry.modelData.id
+                    text: entry.modelData.id === "swaybg" ? "Use image" : ["gnome", "xfce"].indexOf(entry.modelData.id) >= 0 ? "Use appearance" : "Use palette"
+                    Layout.preferredWidth: 150
+                    checked: entry.isSelected
+                    enabled: !page.s.busy && page.s.loaded && (entry.modelData.installed !== false || checked)
+                    Accessible.name: text + " in " + entry.modelData.name
+                    onClicked: {
+                        page.controller.selectComponent(entry.modelData.id, !page.selected(entry.modelData.id))
+                        checked = Qt.binding(function() { return page.selected(entry.modelData.id) })
+                    }
+                }
+                Text {
+                    visible: !entry.modelData.supported
+                    Layout.preferredWidth: 150
+                    text: entry.modelData.category === "Wallpaper" ? "Automatic wallpaper" : "Detection only"
+                    font.pixelSize: Theme.caption
+                    color: Theme.textFaint
                 }
             }
         }
+    }
+
+    footer: ColumnLayout {
+        width: page.width - 12
+        spacing: 0
         RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: 12

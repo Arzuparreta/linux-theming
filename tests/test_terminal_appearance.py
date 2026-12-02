@@ -48,6 +48,8 @@ class TerminalAppearanceTests(unittest.TestCase):
         self.calls.append(list(args))
         operation, schema = args[1:3]
         if schema == appearance.TERMINAL_LIST_SCHEMA:
+            if operation == 'list-recursively':
+                return f"{schema} default {self.uuid!r}\n{schema} list {[self.uuid]!r}"
             return repr(self.uuid if args[3] == 'default' else [self.uuid])
         self.assertIn(':' + self.uuid + '/', schema)
         if operation == 'list-keys':

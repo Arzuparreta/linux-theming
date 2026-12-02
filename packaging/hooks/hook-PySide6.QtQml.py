@@ -10,6 +10,9 @@ from pathlib import Path
 from PyInstaller.utils.hooks.qt import add_qt6_dependencies, pyside6_library_info
 
 hiddenimports, binaries, datas = add_qt6_dependencies(__file__)
+# Drop qmltooling profiler/debugger plugins (which pull Qt6Quick3DUtils) and QML translations.
+binaries = []
+datas = []
 qml_binaries, qml_datas = pyside6_library_info.collect_qtqml_files()
 root = Path(pyside6_library_info.location['QmlImportsPath']).resolve()
 modules = {
@@ -28,4 +31,4 @@ def needed(item):
 
 
 binaries += [item for item in qml_binaries if needed(item)]
-datas += [item for item in qml_datas if needed(item)]
+datas += [item for item in qml_datas if needed(item) and not Path(item[0]).name.endswith('.qmltypes')]

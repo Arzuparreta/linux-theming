@@ -17,12 +17,34 @@ analysis = Analysis(
     pathex=[str(root)],
     hookspath=[str(root / "packaging/hooks")],
     datas=[(str(root / 'linux_theming/ui'), 'linux_theming/ui'),
+           (str(root / 'build/qt-resources/compiled'), 'linux_theming/ui'),
            (str(root / 'build/qt-resources/ui.rcc'), 'linux_theming'),
            (str(root / 'build/qt-resources/ui-resources.json'), 'linux_theming')] + notices,
     hiddenimports=['PIL.Image', 'PIL.ImageOps', 'PIL.ImageStat'],
     excludes=['PySide6.QtWebEngineCore', 'PySide6.QtWebEngineQuick',
-              'PySide6.QtWebEngineWidgets', 'tkinter'],
+              'PySide6.QtWebEngineWidgets', 'PySide6.QtDBus',
+              'PySide6.QtSvg', 'PySide6.QtWidgets', 'PySide6.QtPrintSupport',
+              'PySide6.QtSql', 'PySide6.QtTest', 'PIL.AvifImagePlugin',
+              'PIL.ImageTk', 'tkinter'],
 )
+# Replace PyInstaller's default PySide6 runtime hook (which imports QtCore early)
+# with our environment-only hook; PySide6 wheels already embed :/qt/etc/qt.conf.
+# Drop unused inspect/pkgutil runtime hooks so startup skips stdlib zipfile/pkgutil.
+drop_rthooks = {'pyi_rth_inspect', 'pyi_rth_pkgutil'}
+rthook = str(root / 'packaging/rthooks/pyi_rth_pyside6.py')
+replaced = False
+scripts = []
+for name, path, kind in analysis.scripts:
+    if name in drop_rthooks:
+        continue
+    if name == 'pyi_rth_pyside6':
+        scripts.append((name, rthook, kind))
+        replaced = True
+    else:
+        scripts.append((name, path, kind))
+if not replaced:
+    raise RuntimeError('Expected pyi_rth_pyside6 runtime hook in analysis.scripts')
+analysis.scripts = scripts
 # Mesa/GLX loads host drivers into this process. An older bundled C++ runtime
 # can shadow the host's and lack symbols those drivers require (GLIBCXX_*).
 # Qt and the graphics drivers must share the host's libstdc++.

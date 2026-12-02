@@ -17,7 +17,17 @@ HAS_QT = importlib.util.find_spec("PySide6") is not None
 if HAS_QT:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["QT_QUICK_BACKEND"] = "software"
-    from PySide6.QtCore import QObject, QPoint, QSettings, Qt, QTimer, QUrl, qInstallMessageHandler
+    from PySide6.QtCore import (
+        Q_ARG,
+        QMetaObject,
+        QObject,
+        QPoint,
+        QSettings,
+        Qt,
+        QTimer,
+        QUrl,
+        qInstallMessageHandler,
+    )
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -174,6 +184,12 @@ class GuiTests(unittest.TestCase):
     def click(self, name):
         self.app.processEvents()
         QTest.qWait(40)
+        if name.startswith(("connect-", "details-")):
+            app_list = self.control("applicationsList")
+            if app_list is not None:
+                QMetaObject.invokeMethod(app_list, "revealComponent", Q_ARG("QVariant", name.split("-", 1)[1]))
+                self.app.processEvents()
+                QTest.qWait(40)
         item = self.control(name)
         self.assertIsNotNone(item, name)
         # Reveal controls in their scroll views before clicking, just as a user
@@ -185,9 +201,12 @@ class GuiTests(unittest.TestCase):
                 offset = max(0, point.y() - parent.height() + item.height())
                 if point.y() < 0:
                     offset = point.y() - item.height()
-                limit = max(0, parent.property("contentHeight") - parent.height())
-                parent.setProperty("contentY", max(0, min(limit, parent.property("contentY") + offset)))
-                QTest.qWait(40)
+                origin = parent.property("originY") or 0
+                limit = max(origin, origin + parent.property("contentHeight") - parent.height())
+                target_y = max(origin, min(limit, parent.property("contentY") + offset))
+                if target_y != parent.property("contentY"):
+                    parent.setProperty("contentY", target_y)
+                    QTest.qWait(40)
             parent = parent.parentItem()
         point = item.mapToScene(item.boundingRect().center())
         QTest.mouseClick(self.window, Qt.LeftButton, Qt.NoModifier, QPoint(round(point.x()), round(point.y())))
@@ -504,11 +523,15 @@ class GuiTests(unittest.TestCase):
             state = self.controller.state["launcher"]
             self.assertTrue(state["repair_needed"])
             self.assertEqual(state["command"], launcher.commands(str(moved))["quick"])
+            QMetaObject.invokeMethod(self.window, "openAccessDialog")
+            self.app.processEvents()
             command = self.window.findChild(QObject, "shortcutCommand")
             self.assertEqual(command.property("text"), state["command"])
             copy_command = self.window.findChild(QObject, "copyShortcutCommand")
             copy_command.clicked.emit()
             self.assertEqual(self.app.clipboard().text(), state["command"])
+            self.window.findChild(QObject, "accessDialog").close()
+            self.app.processEvents()
             self.assertEqual(entry.read_bytes(), saved_entry)
             self.controller.reviewLauncher(False)
             self.settle()
@@ -776,6 +799,9 @@ class GuiTests(unittest.TestCase):
 
         def command(args):
             if args[2] == "org.gnome.Terminal.ProfilesList":
+                if args[1] == "list-recursively":
+                    return (f"org.gnome.Terminal.ProfilesList default {UUID!r}\n"
+                            f"org.gnome.Terminal.ProfilesList list {[UUID]!r}")
                 return repr(UUID if args[3] == "default" else [UUID])
             if args[1] == "list-keys":
                 return "\n".join(values)
