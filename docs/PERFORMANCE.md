@@ -14,6 +14,9 @@ measurements, limitations, implemented changes and follow-up decisions.
 The [December 2026 `v0.11.1` runtime baseline](performance/2026-12-01-baseline.md)
 and its compact evidence [2026-12-01-baseline.json](performance/evidence/2026-12-01-baseline.json)
 record the whole-runtime baseline produced by `scripts/benchmark.py`.
+The [December 2026 performance rework](performance/2026-12-02-rework.md) and its
+evidence [2026-12-02-rework.json](performance/evidence/2026-12-02-rework.json)
+compare the optimized runtime and AppImage build against that baseline.
 
 ## Reproduce a case
 
@@ -155,7 +158,8 @@ refactorings against the [December 2026 v0.11.1 baseline](performance/2026-12-01
   --onedir dist/linux-theming/linux-theming
 ```
 
-Select subsets with `--groups` (`imports,boot,ipc,reads,populated,palette,functions,lifecycle,wallpaper,native,bundle,gui,profile`).
+Pass `--tmpfs-root /dev/shm/lt-bench` if `/tmp` lacks headroom for temporary
+tmpfs fixtures. Select subsets with `--groups` (`imports,boot,ipc,reads,populated,palette,functions,lifecycle,wallpaper,native,bundle,gui,profile`).
 Compare any run against the baseline JSON:
 
 ```sh

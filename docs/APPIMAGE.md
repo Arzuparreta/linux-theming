@@ -57,20 +57,32 @@ it, and pins the runtime by SHA-256 as well. See `.github/workflows/appimage.yml
 write only to this checkout's ignored `build/` and `dist/` directories. The final
 AppImage is published by rename so running copies retain their original payload.
 
-PyInstaller builds a relocatable **one-directory** payload. Appimagetool wraps
-that directory once, avoiding a second self-extracting Python archive. The custom
-QtQml hook includes the modules used by the application and file dialogs with the
-Basic style. It excludes unused WebEngine, 3D and other style modules before
-binary dependency analysis. X11 and Wayland plugins remain included. Resources are loaded relative to the bundled module, not a source checkout or `/usr`.
+PyInstaller builds a relocatable **one-directory** payload wrapped once by
+`appimagetool`, avoiding a second self-extracting Python archive, with a compiled
+C entry binary (`packaging/apprun.c`) replacing a shell `AppRun`. Custom
+PyInstaller hooks trim `.qmltypes` metadata and unused Qt image/style/WebEngine/3D
+modules (dropping `libqgif.so` and `libqico.so` while keeping X11, Wayland, SVG,
+and JPEG/PNG support) and exclude bundled `libstdc++.so.6` so the host C++
+runtime is used. The startup entrypoint forces `QT_QUICK_CONTROLS_STYLE=Basic`
+before importing Qt, and `packaging/prepare-shiboken-files.py` pre-materializes
+`shiboken6/files.dir` with lazy `shibokensupport` signature loading and
+`UNCHECKED_HASH` `.pyc` bytecode. Resources are loaded relative to the bundled
+module, not a source checkout or `/usr`.
 
-Frozen QML loads through a Qt resource URL whose namespace is the SHA-256 of the
-UI paths and contents. AppImage mount directories change on each launch; file
-URLs inside those directories otherwise miss Qt's disk cache every time. The
-resource URL lets subsequent launches reuse their compiled QML cache, while a UI
-edit gets a different namespace. `scripts/build-qt-resources.py` uses the existing
-PySide6 `rcc` tool; the build downloads nothing. Source checkouts keep file URLs.
-The first launch with a new UI namespace still compiles QML. See the
-[CPU investigation](performance/2026-11-15-analysis.md) for cold/warm measurements.
+Frozen QML loads through pre-compiled `.qmlc` bytecode generated at build time
+by `scripts/build-qt-resources.py` via PySide6's `qmlcachegen --only-bytecode`
+(and registered through `ui.rcc` as a resource fallback when no `.qmlc` entry is
+present). Because `.qmlc` bytecode is embedded cleanly inside the bundle under a
+`qVersion()`-verified namespace, frozen runs skip runtime QML JIT compilation
+entirely and write zero per-launch files to `QML` disk caches. `appimagetool`
+uses selective `-b 16384 -noI` SquashFS compression: cold assets (ICU data,
+`QtOpenGL*`, `QtQuickControls2*`, `QtQuick/Dialogs/*`, `PIL/*`, `pillow.libs/*`,
+`ui.rcc`, licenses) stay compressed while hot runtime binaries, shared libraries,
+Qt plugins, and `.qmlc` files remain uncompressed for fast page-in. Source
+checkouts continue loading QML from filesystem URLs. See the
+[CPU investigation](performance/2026-11-15-analysis.md) and
+[performance rework report](performance/2026-12-02-rework.md) for cold/warm
+measurements.
 
 The AppDir carries the icon as a 256×256 PNG `.DirIcon`, the format file-manager
 thumbnailers and AppImage integration tools read, plus hicolor PNG/SVG theme
