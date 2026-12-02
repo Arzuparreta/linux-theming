@@ -190,6 +190,7 @@ def inspect(paths, component):
 
 def plan(paths, component, value, options, *, remove=False, which=None):
     record = load(paths, component)
+    original_record = record
     if record:
         check(record["action"], "after")
     if remove:
@@ -208,9 +209,11 @@ def plan(paths, component, value, options, *, remove=False, which=None):
     owned = dict(action, before=original)
     record = {"version": 2, "component": component, "action": owned}
     item = changes.change(paths.ownership(component), json.dumps(record, indent=2) + "\n", paths.config)
-    report = inspect(paths, component)
-    report["sources"] = [dict(path=report["path"], directive=key, value=old, kind="color")
-                         for key, old in action["before"].items()]
+    report = {"path": f"{component} appearance settings", "kind": "settings",
+              "sources": [dict(path=f"{component} appearance settings", directive=key, value=old, kind="color")
+                          for key, old in action["before"].items()],
+              "issues": [], "inputs": [], "has_existing_colors": not bool(original_record),
+              "ownership_record": bool(original_record), "scope": integrations.CAPABILITIES[component]}
     return [item] if item else [], action if action["before"] != action["after"] else None, report
 
 
@@ -224,8 +227,17 @@ TERMINAL_LIST_SCHEMA = "org.gnome.Terminal.ProfilesList"
 
 
 def terminal_profile(tool):
-    uuid = native_value(command([tool, "get", TERMINAL_LIST_SCHEMA, "default"]))
-    profiles = native_value(command([tool, "get", TERMINAL_LIST_SCHEMA, "list"]))
+    values = {}
+    for line in command([tool, "list-recursively", TERMINAL_LIST_SCHEMA]).splitlines():
+        fields = line.split(None, 2)
+        if len(fields) != 3 or fields[0] != TERMINAL_LIST_SCHEMA or fields[1] not in ("default", "list"):
+            continue
+        key = fields[1]
+        if key in values:
+            raise ValueError("Duplicate native preference in settings response.")
+        values[key] = native_value(fields[2])
+    uuid = values.get("default")
+    profiles = values.get("list")
     if (not isinstance(uuid, str) or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", uuid)
             or not isinstance(profiles, list) or uuid not in profiles):
         raise ValueError("GNOME Terminal needs an existing default profile; no profiles are created automatically.")

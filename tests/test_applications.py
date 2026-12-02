@@ -244,3 +244,27 @@ class StructuredTests(unittest.TestCase):
     def test_conflicting_color_leaf_is_rejected_after_reformat(self):
         with self.assertRaises(changes.Conflict):
             structured.merge('{"colors":{"fg":"red"}}', '{ "colors": { "fg": "blue" } }', '{"colors":{"fg":"green"}}')
+
+    def test_batch_updates_preserve_comments_and_match_sequential_semantics(self):
+        cases = (
+            ('{"a":1,"b":2,"c":3}', {('b',): structured.MISSING, ('c',): structured.MISSING}, False),
+            ('{"a":1,"b":2,"c":3,}', {('b',): structured.MISSING, ('c',): structured.MISSING}, False),
+            ('{"a":1,"b":2,"c":3}', {('a',): structured.MISSING, ('b',): structured.MISSING, ('c',): structured.MISSING}, False),
+            ('{"a":1,"b":2,"c":3}', {('b',): structured.MISSING, ('c',): structured.MISSING, ('d',): 4, ('e',): 5}, False),
+            ('{"a":1,"b":2}', {('b',): 20, ('c',): 3, ('d',): 4}, False),
+            ('{"a":{"x":1}}', {('a', 'x'): 2, ('a', 'y'): 3, ('b', 'k1'): 1, ('b', 'k2'): 2}, False),
+            ('// keep\n{"a": 1 /* keep2 */, "b": 2}', {('b',): structured.MISSING, ('a',): 9}, False),
+            ('[// comment\n{"a":1},{"a":2}]', {(0, 'a'): 10, (0, 'b'): 20}, True),
+        )
+        for src, edits, allow in cases:
+            with self.subTest(src=src, edits=edits):
+                actual = structured.update(src, edits, allow_array=allow)
+                sequential = src
+                for path, wanted in edits.items():
+                    sequential = structured.edit(sequential, path, wanted, allow_array=allow)
+                self.assertEqual(structured.document(actual, allow_array=allow)[0],
+                                 structured.document(sequential, allow_array=allow)[0])
+        self.assertIn('// keep', structured.update('// keep\n{"a": 1 /* keep2 */, "b": 2}',
+                                                    {('b',): structured.MISSING, ('a',): 9}))
+        self.assertIn('/* keep2 */', structured.update('// keep\n{"a": 1 /* keep2 */, "b": 2}',
+                                                      {('b',): structured.MISSING, ('a',): 9}))

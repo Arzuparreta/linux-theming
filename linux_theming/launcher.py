@@ -28,7 +28,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import changes
+from .paths import safe_parents
 
 FORMAT = 1
 APP_ID = "linux-theming"
@@ -468,6 +468,8 @@ def _build(paths, request, ephemeral=None):
 
 
 def _finish(result):
+    from . import changes
+
     if result["problems"]:
         result["changes"] = []
     result["applicable"] = bool(result["changes"]) and not result["problems"]
@@ -527,7 +529,7 @@ def _register(paths, request, record, result, ephemeral):
     planned = []
     for role, (path, after) in desired.items():
         try:
-            changes.safe_parents(path, loc["root"])
+            safe_parents(path, loc["root"])
             before = state_of(path)
         except (OSError, ValueError) as exc:
             problems.append(str(exc))
@@ -587,7 +589,7 @@ def _remove(paths, record, result):
     for role, relative in (("launcher", LAUNCHER), ("icon", ICON)):
         path = root / relative
         try:
-            changes.safe_parents(path, root)
+            safe_parents(path, root)
             before = state_of(path)
         except (OSError, ValueError) as exc:
             problems.append(str(exc))
@@ -616,7 +618,7 @@ def _recover(paths, journal, record, result):
         path = Path(item["path"])
         try:
             root = _allowed(paths, path, record, journal)
-            changes.safe_parents(path, root)
+            safe_parents(path, root)
             current = state_of(path)
         except (OSError, ValueError) as exc:
             result["problems"].append(str(exc))
@@ -650,11 +652,11 @@ def _equal(current, expected):
 
 def _private_directory(paths):
     directory = state_directory(paths)
-    changes.safe_parents(directory / "lock", paths.state)
+    safe_parents(directory / "lock", paths.state)
     paths.state.mkdir(parents=True, exist_ok=True, mode=0o700)
     for parent in (directory.parent, directory):
         parent.mkdir(exist_ok=True, mode=0o700)
-    changes.safe_parents(directory / "lock", paths.state)  # Recheck after creating.
+    safe_parents(directory / "lock", paths.state)  # Recheck after creating.
     return directory
 
 
@@ -663,7 +665,7 @@ def locked(paths):
     """Serialize registration; independent of theme transactions, which use their own lock."""
     _private_directory(paths)
     path = locations(paths)["lock"]
-    changes.safe_parents(path, paths.state)
+    safe_parents(path, paths.state)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -686,7 +688,7 @@ def _fsync_directory(path):
 def _write(paths, path, state, record=None, journal=None):
     path = Path(path)
     root = _allowed(paths, path, record, journal)
-    changes.safe_parents(path, root)
+    safe_parents(path, root)
     if state["kind"] == "missing":
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
@@ -698,7 +700,7 @@ def _write(paths, path, state, record=None, journal=None):
     if _sha(data) != state["sha256"]:
         raise ValueError(f"The recorded content for {path} is damaged; nothing was written.")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700 if root == paths.state else 0o755)
-    changes.safe_parents(path, root)  # Recheck: a directory could have been replaced meanwhile.
+    safe_parents(path, root)  # Recheck: a directory could have been replaced meanwhile.
     fd, temporary = tempfile.mkstemp(prefix=".linux-theming-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -716,7 +718,7 @@ def _write(paths, path, state, record=None, journal=None):
 def _write_journal(paths, journal):
     data = (json.dumps(journal, indent=2, sort_keys=True) + "\n").encode()
     path = locations(paths)["journal"]
-    changes.safe_parents(path, paths.state)
+    safe_parents(path, paths.state)
     fd, temporary = tempfile.mkstemp(prefix=".journal-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:

@@ -249,10 +249,11 @@ def native_probe(root, config, recorder):
 
 
 def gui(root, config, recorder):
+    os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"
+
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
-    from PySide6.QtQuickControls2 import QQuickStyle
 
     recorder.mark("qt_imported")
     from . import graphics
@@ -271,7 +272,6 @@ def gui(root, config, recorder):
         def profiled_run(work):
             recorder.measure(f"worker_{next(counter)}", lambda: original_run(work))
         Work.run = profiled_run
-    QQuickStyle.setStyle("Basic")
     app = QGuiApplication([])
     recorder.mark("application_created")
     graphics.choose_renderer(app)

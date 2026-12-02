@@ -17,34 +17,44 @@ updatable, with the release page for a manual download.
 
 import contextlib
 import errno
-import fcntl
-import grp
 import hashlib
-import http.client
 import json
 import os
-import platform
-import pwd
 import re
-import secrets
 import select
 import shutil
-import signal
 import socket
-import ssl
 import stat
 import subprocess
-import tempfile
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import __version__, changes, launcher, wallpaper
+from . import __version__
+
+
+def _changes():
+    module = globals().get("changes")
+    if module is None:
+        from . import changes as module
+        globals()["changes"] = module
+    return module
+
+
+def __getattr__(name):
+    if name == "changes":
+        return _changes()
+    if name == "platform":
+        import platform as module
+
+        globals()["platform"] = module
+        return module
+    if name in ("_Redirects", "_HTTP", "_HTTPS"):
+        _http_handlers()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 REPOSITORY = "Arzuparreta/linux-theming"
 SOURCE_VARIABLE = "LINUX_THEMING_UPDATE_URL"
@@ -139,7 +149,11 @@ def parse_version(text):
 
 
 def asset_name(machine=None):
-    return f"LinuxTheming-{machine or platform.machine()}.AppImage"
+    if not machine:
+        import platform
+
+        machine = platform.machine()
+    return f"LinuxTheming-{machine}.AppImage"
 
 
 def directory(paths):
@@ -162,10 +176,10 @@ def _private_directory(paths, path):
             raise UpdateError(f"{folder} is a symbolic link. Nothing was changed there; replace it with a "
                               "regular folder first.")
     try:
-        changes.safe_parents(path / "entry", paths.state)
+        _changes().safe_parents(path / "entry", paths.state)
     except ValueError as exc:
         raise UpdateError(str(exc)) from None
-    changes.private_parents(path)
+    _changes().private_parents(path)
     for folder in (directory(paths), path):
         info = os.lstat(folder)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
@@ -184,6 +198,8 @@ def _private_directory(paths, path):
 # --- Transport -------------------------------------------------------------------
 
 def _transport_allowed(url, loopback):
+    import urllib.parse
+
     parts = urllib.parse.urlsplit(url)
     if parts.username or parts.password or not parts.hostname:
         return False
@@ -199,6 +215,8 @@ def source(environ=None):
         return Source(f"https://api.github.com/repos/{REPOSITORY}/releases/latest",
                       f"https://github.com/{REPOSITORY}/releases/download",
                       f"https://github.com/{REPOSITORY}/releases")
+    import urllib.parse
+
     parts = urllib.parse.urlsplit(base)
     loopback = parts.scheme == "http"
     if parts.query or parts.fragment or not _transport_allowed(base, loopback):
@@ -208,6 +226,8 @@ def source(environ=None):
 
 
 def tls_context(environ=None):
+    import ssl
+
     env = os.environ if environ is None else environ
     context = ssl.create_default_context()
     if env.get("SSL_CERT_FILE") or env.get("SSL_CERT_DIR"):
@@ -220,16 +240,40 @@ def tls_context(environ=None):
     return context
 
 
-class _Redirects(urllib.request.HTTPRedirectHandler):
-    def __init__(self, loopback):
-        super().__init__()
-        self.loopback = loopback
+def _http_handlers():
+    cached = globals().get("_HTTP"), globals().get("_HTTPS"), globals().get("_Redirects")
+    if all(cached):
+        return cached
+    import http.client
+    import urllib.request
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _transport_allowed(newurl, self.loopback):
-            raise UpdateError(f"The download was redirected to an insecure address ({newurl}). "
-                              "Nothing was installed.")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    class _Redirects(urllib.request.HTTPRedirectHandler):
+        def __init__(self, loopback):
+            super().__init__()
+            self.loopback = loopback
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not _transport_allowed(newurl, self.loopback):
+                raise UpdateError(f"The download was redirected to an insecure address ({newurl}). "
+                                  "Nothing was installed.")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    class _HTTP(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_watched(http.client.HTTPConnection), req)
+
+    class _HTTPS(urllib.request.HTTPSHandler):
+        def __init__(self, context):
+            super().__init__(context=context)
+            self.tls = context
+
+        def https_open(self, req):
+            return self.do_open(_watched(http.client.HTTPSConnection), req, context=self.tls)
+
+    globals()["_HTTP"] = _HTTP
+    globals()["_HTTPS"] = _HTTPS
+    globals()["_Redirects"] = _Redirects
+    return _HTTP, _HTTPS, _Redirects
 
 
 _watching = threading.local()
@@ -405,30 +449,24 @@ def _watched(connection):
     return Watched
 
 
-class _HTTP(urllib.request.HTTPHandler):
-    def http_open(self, req):
-        return self.do_open(_watched(http.client.HTTPConnection), req)
-
-
-class _HTTPS(urllib.request.HTTPSHandler):
-    def __init__(self, context):
-        super().__init__(context=context)
-        self.tls = context
-
-    def https_open(self, req):
-        return self.do_open(_watched(http.client.HTTPSConnection), req, context=self.tls)
-
-
 def opener(source_value, environ=None):
-    return urllib.request.build_opener(_HTTP(), _HTTPS(tls_context(environ)), _Redirects(source_value.loopback))
+    import urllib.request
+
+    http_cls, https_cls, redirects_cls = _http_handlers()
+    return urllib.request.build_opener(http_cls(), https_cls(tls_context(environ)), redirects_cls(source_value.loopback))
 
 
 def _request(url, accept):
+    import urllib.request
+
     return urllib.request.Request(url, headers={"Accept": accept,
                                                 "User-Agent": f"linux-theming/{__version__}"})
 
 
 def _explain(exc, what, name="GitHub"):
+    import ssl
+    import urllib.error
+
     if isinstance(exc, UpdateError):
         return exc
     if isinstance(exc, urllib.error.HTTPError):
@@ -449,10 +487,16 @@ def _explain(exc, what, name="GitHub"):
 
 
 def source_name(src):
-    return urllib.parse.urlsplit(src.mirror).hostname if src.mirror else "GitHub"
+    if not src.mirror:
+        return "GitHub"
+    import urllib.parse
+
+    return urllib.parse.urlsplit(src.mirror).hostname
 
 
 def _fetch(transport, url, limit, *, accept, what, cancelled=lambda: False, name="GitHub"):
+    import http.client
+
     with _Watch(cancelled, METADATA_DEADLINE, name) as watch:
         try:
             with transport.open(_request(url, accept), timeout=TIMEOUT) as response:
@@ -541,6 +585,8 @@ def check(*, current=__version__, machine=None, environ=None, transport=None, ca
 
 def installation(environ=None):
     """Where an update would be written, or why this copy cannot be updated."""
+    from . import launcher
+
     current = launcher.current_executable(environ)
     path = current["path"] or ""
     if not path:
@@ -576,6 +622,9 @@ def installation(environ=None):
 
 
 def _private_group(gid):
+    import grp
+    import pwd
+
     try:
         group = grp.getgrgid(gid)
         me = pwd.getpwuid(os.getuid()).pw_name
@@ -697,7 +746,12 @@ def megabytes(size):
 
 def child_environment(environ=None):
     """The host environment without this bundle's private library and runtime state."""
-    env = wallpaper.host_environment() if environ is None else dict(environ)
+    if environ is None:
+        from . import wallpaper
+
+        env = wallpaper.host_environment()
+    else:
+        env = dict(environ)
     for key in list(env):
         if key in PRIVATE_VARIABLES or key.startswith("_PYI_"):
             del env[key]
@@ -719,6 +773,8 @@ def _terminate(process):
     The group is escalated to SIGKILL while any member remains, whether or not the
     leader has exited, and this returns once the group is empty (or after 10 s).
     """
+    import signal
+
     group = process.pid
     for sig, wait in ((signal.SIGTERM, 3), (signal.SIGKILL, 7)):
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -735,6 +791,8 @@ def _terminate(process):
 def program_version(path, *, extract_and_run=False, scratch=None, timeout=PROBE_TIMEOUT, what="downloaded program",
                     cancelled=lambda: False):
     """Start an AppImage with --version in a throwaway HOME/XDG and return its answer."""
+    import tempfile
+
     # The runtime may still be unmounting its FUSE directory when the program has
     # answered; a cleanup failure must not turn a verified answer into an error.
     with tempfile.TemporaryDirectory(prefix="probe-", dir=scratch, ignore_cleanup_errors=True) as temporary:
@@ -797,6 +855,8 @@ def _verify_program(path, version, identity, *, extract_and_run, scratch, what="
 
 @contextlib.contextmanager
 def _locked(paths):
+    import fcntl
+
     folder = _private_directory(paths, directory(paths))
     fd = os.open(folder / "update.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
@@ -810,6 +870,8 @@ def _locked(paths):
 
 
 def _staging(target):
+    import secrets
+
     path = Path(target["path"])
     return path.parent / f".{path.name}.{secrets.token_hex(6)}.download"
 
@@ -842,6 +904,8 @@ def _remove_kept(folder, keep=()):
 
 
 def _copy_hashed(stream, staged, size, *, progress, cancelled, phase, what="AppImage", network=True, watch=None):
+    import http.client
+
     digest, received = hashlib.sha256(), 0
     try:
         fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -994,6 +1058,9 @@ def _keep_previous(paths, target, *, cancelled, progress):
 
     Existing kept copies stay until _commit_previous(), after the replacement.
     """
+    import platform
+    import secrets
+
     folder = _private_directory(paths, directory(paths) / "previous")
     _require_space(folder, target["size"])
     incoming = folder / f".incoming-{secrets.token_hex(6)}"
@@ -1013,12 +1080,12 @@ def _keep_previous(paths, target, *, cancelled, progress):
                               "Nothing was replaced.")
         kept = folder / f"LinuxTheming-{version}-{platform.machine()}.AppImage"
         os.replace(incoming, kept)
-        changes.sync_directory(folder)
+        _changes().sync_directory(folder)
     finally:
         incoming.unlink(missing_ok=True)
     record = {"version": version, "path": str(kept), "size": info.st_size, "sha256": checksum,
               "saved": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "source": target["path"]}
-    changes.write_journal(kept.with_suffix(".json"), record)
+    _changes().write_journal(kept.with_suffix(".json"), record)
     return record
 
 
@@ -1033,7 +1100,7 @@ def _commit_previous(paths, record):
     folder = directory(paths) / "previous"
     _remove_kept(folder, keep={Path(record["path"]).name, Path(record["path"]).with_suffix(".json").name})
     (directory(paths) / "previous.json").unlink(missing_ok=True)  # Format before 0.9.0's release.
-    changes.sync_directory(folder)
+    _changes().sync_directory(folder)
 
 
 PROBE_MARKER = ".linux-theming-probe"
@@ -1077,7 +1144,7 @@ def _commit(paths, target, staged, identity, previous, cancelled):
         _forget_kept(previous)
         raise
     try:
-        changes.sync_directory(Path(target["path"]).parent)
+        _changes().sync_directory(Path(target["path"]).parent)
     except OSError:
         return fingerprint  # Replaced, durability unknown: keep both versions.
     with contextlib.suppress(OSError):
@@ -1121,6 +1188,8 @@ def state_problem(paths, path):
 def install(paths, release, target, *, progress=lambda *_: None, cancelled=lambda: False,
             environ=None, transport=None):
     """Download, verify and install a release that check() reported as available."""
+    import http.client
+
     if release.get("status") != "available" or target.get("problem") or not target.get("path"):
         raise UpdateError("There is no verified update to install.")
     if state_problem(paths, target["path"]):
@@ -1268,12 +1337,12 @@ def preferences(paths):
 
 def save_preferences(paths, **values):
     path = preferences_path(paths)
-    changes.safe_parents(path, paths.config)
+    _changes().safe_parents(path, paths.config)
     if path.is_symlink():
         raise UpdateError(f"Update settings is a symbolic link: {path}")
     current = preferences(paths)
     current.update(values)
-    changes.write_journal(path, current)
+    _changes().write_journal(path, current)
     return current
 
 

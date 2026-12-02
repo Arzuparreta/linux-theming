@@ -59,18 +59,21 @@ END = "# END linux-theming"
 
 def processes(proc=Path("/proc")):
     names = set()
+    uid = os.getuid()
     try:
-        entries = list(proc.iterdir())
+        listing = os.scandir(proc)
     except OSError:
         return names
-    for entry in entries:
-        if not entry.name.isdecimal():
-            continue
-        try:
-            if entry.stat().st_uid == os.getuid():
-                names.add((entry / "comm").read_text().strip())
-        except OSError:
-            pass
+    with listing:
+        for entry in listing:
+            if not entry.name.isdecimal():
+                continue
+            try:
+                if entry.stat(follow_symlinks=False).st_uid == uid:
+                    with open(entry.path + "/comm", "rb") as stream:
+                        names.add(stream.read().decode("utf-8", "replace").strip())
+            except OSError:
+                pass
     return names
 
 
@@ -177,20 +180,28 @@ def discover(paths, *, running=None, which=None, environ=None, components=None):
                 "supported": ident in SUPPORTED,
                 "wallpaper_provider": category == "Wallpaper",
                 "capability": integrations.CAPABILITIES.get(ident, "Wallpaper provider; use the reviewed session wallpaper control."),
-                "managed": managed(paths, ident) if ident in SUPPORTED else False}
+                "managed": False}
         if ident in SUPPORTED:
+            ownership_path = paths.ownership(ident)
+            has_ownership = ownership_path.exists() or ownership_path.is_symlink()
             try:
                 if ident in integrations.FILES:
-                    item["configuration"] = integrations.inspect(paths, ident)
+                    report = integrations.inspect(paths, ident)
+                    is_managed = (False if not has_ownership
+                                  else True if report.get("ownership_record") and not report.get("issues")
+                                  else managed(paths, ident))
                 elif ident in appearance.COMPONENTS:
-                    item["configuration"] = appearance.inspect(paths, ident)
+                    report = appearance.inspect(paths, ident)
+                    is_managed = bool(report.get("ownership_record")) and not report.get("issues")
                 else:
-                    item["configuration"] = configuration.inspect(paths, ident, config_target(paths, ident))
-                item["configuration"]["ownership_record"] = paths.ownership(ident).exists()
-                if (item["configuration"]["ownership_record"] and not item["managed"]
-                        and not item["configuration"]["issues"]):
-                    item["configuration"]["issues"].append(
+                    report = configuration.inspect(paths, ident, config_target(paths, ident))
+                    is_managed = managed(paths, ident) if has_ownership else False
+                report["ownership_record"] = ownership_path.exists()
+                if report["ownership_record"] and not is_managed and not report["issues"]:
+                    report["issues"].append(
                         "Managed colors were changed outside linux-theming; resolve them before applying.")
+                item["managed"] = is_managed
+                item["configuration"] = report
             except (OSError, ValueError) as exc:
                 item["configuration"] = {"issues": [str(exc)], "sources": []}
         if category == "Session":

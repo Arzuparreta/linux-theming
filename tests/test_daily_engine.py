@@ -86,6 +86,29 @@ class DailyEngineTests(unittest.TestCase):
         self.assertFalse(self.paths.config.exists())
         self.assertFalse(self.paths.state.exists())
 
+    def test_apply_reuses_content_verified_plan_analysis_and_rejects_edits(self):
+        module = theme.engine()
+        with theme._LOCK:
+            theme._PLAN_ANALYSES.clear()
+        with patch.object(module, "Analysis", wraps=module.Analysis) as analysis:
+            plan = service.make_plan(self.paths, self.profile, which=lambda _: None)
+            self.assertEqual(analysis.call_count, 1)
+            previous = self.image.stat()
+            Image.new("RGB", (32, 32), "purple").save(self.image)
+            os.utime(self.image, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+            with self.assertRaisesRegex(ValueError, "stale"):
+                service.apply_reviewed(self.paths, plan, which=lambda _: None)
+            self.assertEqual(analysis.call_count, 2)
+        with theme._LOCK:
+            theme._PLAN_ANALYSES.clear()
+        with patch.object(module, "Analysis", wraps=module.Analysis) as analysis:
+            plan = service.make_plan(self.paths, self.profile, which=lambda _: None)
+            result = service.apply_reviewed(self.paths, plan, which=lambda _: None)
+            self.assertEqual(result["status"], "applied")
+            self.assertEqual(analysis.call_count, 1)
+        changes.undo(self.paths, result["id"], reviewed=changes.review_undo(self.paths, result["id"]))
+        self.assertFalse(self.paths.profile.exists())
+
     def test_connection_can_share_inventory_without_probing_it_again(self):
         discovered = {"components": [{"id": "kitty", "name": "kitty", "installed": True,
                                       "managed": False, "capability": "Terminal colors",

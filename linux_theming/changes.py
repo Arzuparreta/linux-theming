@@ -10,12 +10,19 @@ import json
 import os
 import stat
 import tempfile
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import activation, appearance, integrations, merge, wallpaper
 from .merge import Conflict
+from .paths import safe_parents
+
+_HISTORY_LOCK = threading.Lock()
+_HISTORY_CACHE = OrderedDict()
+MAX_HISTORY_CACHE = 4096
 
 
 def digest(value):
@@ -45,21 +52,6 @@ def text_snapshot(text, mode=0o600):
     if len(text.encode()) > 2 * 1024 * 1024:
         raise ValueError("Proposed configuration or ownership data is too large to manage safely.")
     return {"kind": "file", "content": base64.b64encode(text.encode()).decode(), "mode": mode}
-
-
-def safe_parents(path, config_root):
-    # Permit an explicitly configured XDG root, but never follow nested config
-    # directories into an unrelated dotfiles checkout when writing.
-    if not path.is_absolute() or not path.is_relative_to(config_root):
-        raise ValueError(f"Configuration must be inside {config_root}: {path}")
-    parent = path.parent
-    while parent != config_root:
-        if parent.is_symlink():
-            raise ValueError(f"Directory is a symlink: {parent}. Use a regular integration "
-                             "directory before managing it; its target will not be modified.")
-        if parent.exists() and not parent.is_dir():
-            raise ValueError(f"Not a directory: {parent}")
-        parent = parent.parent
 
 
 def change(path, content, config_root):
@@ -150,23 +142,63 @@ def locked(paths):
         os.close(fd)
 
 
+def _copy_history_item(item):
+    copied = dict(item)
+    copied["components"] = list(item["components"])
+    if isinstance(item.get("theme"), dict):
+        copied["theme"] = dict(item["theme"])
+    if isinstance(item.get("previous_theme"), dict):
+        copied["previous_theme"] = dict(item["previous_theme"])
+    if item.get("activation"):
+        copied["activation"] = [dict(a) if isinstance(a, dict) else a for a in item["activation"]]
+    else:
+        copied["activation"] = []
+    return copied
+
+
 def history(paths):
     items = []
     safe_parents(paths.history / "entry.json", paths.state)
-    for path in paths.history.glob("*.json"):
-        try:
-            if path.is_symlink():
-                raise ValueError("History journal is a symlink")
-            item = json.loads(path.read_text())
-            if path.stem != item["id"]:
-                raise ValueError("Mismatched transaction ID")
-            items.append({"id": item["id"], "created": item["created"],
-                          "status": item["status"], "components": item["components"],
-                          "files": len(item["changes"]), "theme": item.get("theme"),
-                          "previous_theme": item.get("previous_theme"),
-                          "activation": item.get("undo_activation_results" if item["status"] == "undone" else "activation_results", [])})
-        except (ValueError, KeyError, OSError) as exc:
-            raise ValueError(f"Unreadable history journal: {path}. Preserve it for recovery.") from exc
+    try:
+        listing = os.scandir(paths.history)
+    except FileNotFoundError:
+        return items
+    with listing:
+        for entry in listing:
+            name = entry.name
+            if not name.endswith(".json"):
+                continue
+            path_str = entry.path
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    raise ValueError("History journal is a symlink")
+                stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+                with _HISTORY_LOCK:
+                    cached = _HISTORY_CACHE.get(path_str)
+                    if cached is not None and cached[0] == stamp:
+                        _HISTORY_CACHE.move_to_end(path_str)
+                        items.append(_copy_history_item(cached[1]))
+                        continue
+                with open(path_str, "rb") as stream:
+                    item = json.loads(stream.read())
+                if name[:-5] != item["id"]:
+                    raise ValueError("Mismatched transaction ID")
+                summary = {
+                    "id": item["id"], "created": item["created"],
+                    "status": item["status"], "components": item["components"],
+                    "files": len(item["changes"]), "theme": item.get("theme"),
+                    "previous_theme": item.get("previous_theme"),
+                    "activation": item.get("undo_activation_results" if item["status"] == "undone" else "activation_results", []),
+                }
+                with _HISTORY_LOCK:
+                    _HISTORY_CACHE[path_str] = (stamp, summary)
+                    _HISTORY_CACHE.move_to_end(path_str)
+                    while len(_HISTORY_CACHE) > MAX_HISTORY_CACHE:
+                        _HISTORY_CACHE.popitem(last=False)
+                items.append(_copy_history_item(summary))
+            except (ValueError, KeyError, OSError) as exc:
+                raise ValueError(f"Unreadable history journal: {path_str}. Preserve it for recovery.") from exc
     return sorted(items, key=lambda value: value["created"], reverse=True)
 
 

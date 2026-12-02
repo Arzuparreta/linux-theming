@@ -13,10 +13,7 @@ from . import (
     wallpaper,
     wallpaper_startup,
 )
-
-DEFAULT_PROFILE = {"version": 1, "components": [], "wallpaper": "",
-                   "mode": "adaptive", "polarity": "dark", "resolutions": {}, "set_wallpaper": False,
-                   "restore_wallpaper": False}
+from .defaults import DEFAULT_PROFILE
 
 
 def validate_profile(value):
@@ -79,7 +76,7 @@ def attach(text, component, output, *, auto_reload=False):
         ("auto_reload_config 0.1\n" if auto_reload else "") + f"{inventory.END}\n")
 
 
-def make_plan(paths, profile, *, which=None):
+def make_plan(paths, profile, *, which=None, _reuse_analysis=False):
     pending = [item for item in changes.history(paths) if item["status"] in
                ("prepared", "recovery-needed", "undoing")]
     if pending:
@@ -103,7 +100,7 @@ def make_plan(paths, profile, *, which=None):
             # The copy may have come from an earlier selection if the last apply was colors-only.
             if record.get("source") == profile["wallpaper"]:
                 palette_profile = dict(profile, wallpaper=str(cached))
-    value = theme.palette(palette_profile)
+    value = theme.palette(palette_profile, _record_plan=not _reuse_analysis, _reuse_plan=_reuse_analysis)
     proposed, warnings, inputs, inspections, settings_actions = [], [], [], {}, []
 
     def propose(path, content):
@@ -262,7 +259,7 @@ def apply_reviewed(paths, plan, *, which=None):
         raise ValueError("Invalid plan. Generate and review a fresh plan.")
     # Regenerate rather than trusting arbitrary serialized file operations.
     try:
-        fresh = make_plan(paths, plan["profile"], which=which)
+        fresh = make_plan(paths, plan["profile"], which=which, _reuse_analysis=True)
     except (ValueError, OSError) as exc:
         raise ValueError(f"The reviewed plan is stale: {exc}") from exc
     if plan["id"] != fresh["id"] or plan != fresh:

@@ -195,14 +195,20 @@ def at_contrast(color, bg, target, polarity):
 
 class Analysis:
     def __init__(self, path, n=24):
-        im = Image.open(path)
-        im.draft("RGB", (512, 512))
-        im = im.convert("RGB")
-        im.thumbnail((320, 320))
-        q = im.quantize(colors=n, method=Image.Quantize.MEDIANCUT,
-                        dither=Image.Dither.NONE)
-        pal = q.getpalette()
-        counts = q.getcolors(maxcolors=n * 4) or []
+        with Image.open(path) as im:
+            im.draft("RGB", (256, 256))
+            if im.mode == "RGB":
+                im.thumbnail((160, 160), Image.Resampling.BILINEAR)
+            elif im.mode in ("RGBA", "RGBX", "L", "LA", "CMYK"):
+                im.thumbnail((160, 160), Image.Resampling.BILINEAR)
+                im = im.convert("RGB")
+            else:
+                im = im.convert("RGB")
+                im.thumbnail((160, 160), Image.Resampling.BILINEAR)
+            q = im.quantize(colors=n, method=Image.Quantize.MEDIANCUT,
+                            dither=Image.Dither.NONE)
+            pal = q.getpalette()
+            counts = q.getcolors(maxcolors=n * 4) or []
         total = sum(c for c, _ in counts) or 1
         self.colors = sorted(
             ((cnt / total, Color.from_rgb(tuple(v / 255 for v in pal[i * 3:i * 3 + 3])))

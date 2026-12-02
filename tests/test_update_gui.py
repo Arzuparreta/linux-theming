@@ -284,9 +284,11 @@ class UpdateDialogTests(unittest.TestCase):
         self.assertIn("~/Applications", self.update["problem"])
 
     def test_mirror_source_is_disclosed(self):
+        self.assertIsNone(self.window.findChild(QObject, "updateMirror"))
+        self.open()
         self.assertFalse(self.visible("updateMirror"))
         self.controller.publish_update(mirror="https://mirror.example/linux-theming")
-        self.open()
+        self.settle()
         self.assertTrue(self.visible("updateMirror"))
 
     def available(self):

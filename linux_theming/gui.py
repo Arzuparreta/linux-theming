@@ -1,15 +1,12 @@
 """Qt adapter. All engine work is serialized away from the GUI thread."""
 
-import copy
 import os
-import random
+import stat
 import sys
 from pathlib import Path
 
-import shiboken6
 from PySide6.QtCore import (
     Property,
-    QFileSystemWatcher,
     QObject,
     QRunnable,
     QThreadPool,
@@ -20,20 +17,37 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QGuiApplication
 
-from . import (
-    activation,
-    appearance,
-    changes,
-    inventory,
-    library,
-    navigation,
-    presentation,
-    service,
-    theme,
-    updates,
-    wallpaper,
-)
+from . import __version__
+from .defaults import DEFAULT_PROFILE
 from .paths import Paths
+
+
+def _clone_profile(profile):
+    cloned = dict(profile)
+    cloned["components"] = list(profile.get("components", ()))
+    cloned["resolutions"] = {key: dict(value) for key, value in profile.get("resolutions", {}).items()}
+    return cloned
+
+
+def _startup_fingerprint():
+    updates_module = sys.modules.get("linux_theming.updates")
+    if updates_module is not None:
+        return updates_module.installation().get("fingerprint")
+    if not getattr(sys, "frozen", False):
+        return None
+    image, appdir = os.environ.get("APPIMAGE", ""), os.environ.get("APPDIR", "")
+    if not image or not appdir.startswith("/"):
+        return None
+    try:
+        bundle = Path(getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))).resolve()
+        if not bundle.is_relative_to(Path(appdir).resolve()):
+            return None
+        info = os.lstat(image)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+    except OSError:
+        return None
+    return f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}"
 
 
 class WorkSignals(QObject):
@@ -63,6 +77,8 @@ class UpdateWork(QRunnable):
 
     def __init__(self, operation):
         super().__init__()
+        from . import updates
+
         self.operation = operation
         self.signals = UpdateSignals()
         self.cancel = updates.Cancellation()
@@ -112,7 +128,8 @@ class Controller(QObject):
         # The AppImage file this window can vouch for, and the version in it: the one
         # started, then whatever this window installed. Any other change to the file
         # makes its version unknown here; nothing is offered until a restart.
-        self._disk = {"fingerprint": updates.installation().get("fingerprint"), "version": updates.__version__}
+        self._disk = {"fingerprint": _startup_fingerprint(), "version": __version__}
+        self._updates_initialized = False
         self.relaunch_arguments = None
         self._revision = 0
         self._preview_work = None
@@ -123,20 +140,22 @@ class Controller(QObject):
         self._inventory_loaded = False
         self._write_epoch = 0
         self._closing = False
+        self._publish_seq = 0
         self._search = ""
-        self._navigation = navigation.load(self.paths)
+        self._navigation = None
         self._folder = {"path": "", "images": [], "total": 0, "recursive": False, "limited": False}
+        self._folder_cache = None
         self._state = {"busy": False, "loaded": False, "previewing": False,
                        "scanning": False, "folderLoading": False, "error": "", "notice": "",
-                       "applied": copy.deepcopy(service.DEFAULT_PROFILE), "pending": False,
+                       "applied": _clone_profile(DEFAULT_PROFILE), "pending": False,
                        "hasApplied": self.paths.profile.exists(), "activation": [],
                        "launcher": {}, "shortcut": "",
                        "overview": {"components": [], "history": [], "session": {"desktop": "Unknown", "type": "unknown"},
                                     "wallpaper_startup": {"available": False, "id": "", "name": "", "mode": "none",
                                                           "config": "", "hook": "", "script": "", "native": False}},
-                       "profile": dict(copy.deepcopy(service.DEFAULT_PROFILE), set_wallpaper=True), "palette": {},
+                       "profile": dict(_clone_profile(DEFAULT_PROFILE), set_wallpaper=True), "palette": {},
                        "review": {}, "exportText": "", "exportComponent": "", "wallpaperUrl": "", "connection": {}, "problem": {}, "activity": "",
-                       "update": self.initial_update()}
+                       "update": self._default_update()}
         self._review = None
         self._work = None
         self.timer = QTimer(self)
@@ -170,11 +189,18 @@ class Controller(QObject):
     def imageFolder(self):
         # A separate notification keeps the list and scroll position stable while
         # selecting images, generating palettes or refreshing desktop discovery.
-        result = dict(self._folder)
-        result.pop("directories", None)
-        result["images"] = library.filtered(self._folder["images"], self._search)
-        result["query"] = self._search
-        return result
+        if self._folder_cache is None:
+            result = dict(self._folder)
+            result.pop("directories", None)
+            images = self._folder["images"]
+            if images and self._search:
+                from . import library
+
+                images = library.filtered(images, self._search)
+            result["images"] = images
+            result["query"] = self._search
+            self._folder_cache = result
+        return self._folder_cache
 
     @Slot(str, result=str)
     def fileUrl(self, path):
@@ -184,9 +210,16 @@ class Controller(QObject):
     def homePath(self):
         return str(self.paths.home)
 
+    def _navigation_state(self):
+        if self._navigation is None:
+            from . import navigation
+
+            self._navigation = navigation.load(self.paths)
+        return self._navigation
+
     @Property(str, notify=folderChanged)
     def navigationFolderUrl(self):
-        folder = self._navigation.get("folder", "")
+        folder = self._navigation_state().get("folder", "")
         if not folder:
             folder = str(Path(self._state["profile"]["wallpaper"]).parent) if self._state["profile"]["wallpaper"] else ""
         return QUrl.fromLocalFile(folder).toString() if folder and Path(folder).is_dir() else ""
@@ -194,12 +227,16 @@ class Controller(QObject):
     def publish(self, **values):
         if "overview" in values:
             overview = values["overview"]
-            values["overview"] = dict(overview, components=presentation.order_components(overview["components"]))
+            if overview["components"]:
+                from . import presentation
+
+                values["overview"] = dict(overview, components=presentation.order_components(overview["components"]))
         if "profile" in values:
             image = values["profile"]["wallpaper"]
             values["wallpaperUrl"] = QUrl.fromLocalFile(image).toString() if image else ""
         self._state.update(values)
         self._state["pending"] = self._state["profile"] != self._state["applied"]
+        self._publish_seq += 1
         if "overview" in values:
             self.overviewChanged.emit()
         self.changed.emit()
@@ -225,6 +262,7 @@ class Controller(QObject):
     def finished(self, result, error):
         self._work = None
         self._state["busy"] = False
+        seq = self._publish_seq
         if error:
             self._review = None
             self.publish(error=error, problem=self.problem(self._context, error), review={})
@@ -236,7 +274,8 @@ class Controller(QObject):
                 self.publish(error=str(exc), problem=self.problem(self._context, str(exc)), review={})
         if self._context == "launcher":
             self.refreshLauncher()
-        self.changed.emit()
+        if self._publish_seq == seq:
+            self.changed.emit()
         if self._refresh_pending and "scanning" not in self._reads:
             self._refresh_pending = False
             self.refresh(background=True)
@@ -252,6 +291,8 @@ class Controller(QObject):
         if context == "launcher":
             return {"title": "Application menu needs attention", "body": detail,
                     "action": "access", "label": "Open menu entry options"}
+        from . import presentation
+
         return presentation.problem(context, detail)
 
     def invalidate_preview(self):
@@ -280,11 +321,15 @@ class Controller(QObject):
                 if failed is not None:
                     failed(error)
                 else:
+                    from . import presentation
+
                     self.publish(error=error, problem=presentation.problem("folder" if key == "folderLoading" else "refresh", error))
             else:
                 try:
                     complete(result)
                 except Exception as exc:
+                    from . import presentation
+
                     self.publish(error=str(exc), problem=presentation.problem("refresh", str(exc)))
         work.signals.finished.connect(finished)
         self.read_pool.start(work)
@@ -296,22 +341,25 @@ class Controller(QObject):
             return False
 
         def operation():
-            return copy.deepcopy(service.load_profile(self.paths)), changes.history(self.paths)
+            from . import changes, service
+
+            return _clone_profile(service.load_profile(self.paths)), changes.history(self.paths)
 
         def complete(value):
             applied, history = value
-            profile = copy.deepcopy(applied)
-            remembered = self._navigation.get("wallpaper", "")
+            profile = _clone_profile(applied)
+            nav = self._navigation_state()
+            remembered = nav.get("wallpaper", "")
             if remembered and Path(remembered).is_file():
                 profile["wallpaper"] = remembered
             if not self.paths.profile.exists():
                 profile["set_wallpaper"] = True
             overview = dict(self._state["overview"], profile=applied, history=history)
             self.publish(profile=profile, applied=applied, overview=overview, loaded=True)
-            folder = self._navigation.get("folder", "")
+            folder = nav.get("folder", "")
             if folder and Path(folder).is_dir():
                 self.chooseFolder(QUrl.fromLocalFile(folder).toString(), remember=False)
-            self.timer.start()
+            self.preview()
             self.refresh()
             self.refreshLauncher()
 
@@ -330,7 +378,27 @@ class Controller(QObject):
 
     # --- Updates ---------------------------------------------------------------
 
+    def _default_update(self):
+        page = "https://github.com/Arzuparreta/linux-theming/releases"
+        return {"status": "idle", "current": __version__, "version": "", "page": page,
+                "releases": page, "published": "", "size": "", "sha256": "", "confirmed": False,
+                "path": "", "problem": "", "sourceProblem": "", "mirror": "", "phase": "", "done": 0, "total": 0,
+                "error": "", "notice": "", "automatic": False,
+                "lastCheck": "", "previous": {}, "installed": "", "restored": False,
+                "operation": "", "cancelling": False, "settingError": "", "keptError": "", "retry": "check",
+                "keptIn": str(self.paths.state / "linux-theming/updates/previous")}
+
+    def _ensure_updates(self):
+        from . import updates
+
+        if not self._updates_initialized:
+            self._updates_initialized = True
+            self._state["update"] = self.initial_update()
+        return updates
+
     def initial_update(self):
+        from . import updates
+
         try:
             source = updates.source()
             page, mirror, problem = source.page, source.mirror, ""
@@ -345,6 +413,7 @@ class Controller(QObject):
                 "operation": "", "cancelling": False, "settingError": "", "keptError": "", "retry": "check", "keptIn": str(updates.directory(self.paths) / "previous")}
 
     def publish_update(self, **values):
+        self._ensure_updates()
         self.publish(update=dict(self._state["update"], retry=self._update_retry or "check", **values))
 
     def disk_version(self):
@@ -352,6 +421,7 @@ class Controller(QObject):
         return self._disk["version"]
 
     def previous_update(self):
+        updates = self._ensure_updates()
         saved = updates.read_previous(self.paths, self.disk_version())
         return dict(saved, sizeText=updates.megabytes(saved["size"])) if saved else {}
 
@@ -373,6 +443,7 @@ class Controller(QObject):
             self.publish_update(phase=phase, done=done, total=total)
 
     def current_target(self):
+        updates = self._ensure_updates()
         target = updates.installation()
         if not target["problem"] and updates.state_problem(self.paths, target["path"]):
             return dict(target, problem=updates.state_problem(self.paths, target["path"]))
@@ -385,6 +456,7 @@ class Controller(QObject):
     @Slot()
     def openUpdates(self):
         """Read where an update would go. Local and instant; nothing is contacted."""
+        updates = self._ensure_updates()
         target = self.current_target()
         preference = updates.preferences(self.paths)
         if self._update_work is not None:
@@ -409,6 +481,7 @@ class Controller(QObject):
 
     @Slot()
     def checkForUpdates(self, automatic=False):
+        updates = self._ensure_updates()
         state = self._state["update"]
         if self._update_work is not None or self._closing or state["status"] == "installed" or state["sourceProblem"]:
             if state["sourceProblem"] and not automatic:
@@ -455,6 +528,7 @@ class Controller(QObject):
     def automaticUpdateCheck(self):
         if self._closing or self._update_work is not None:
             return
+        updates = self._ensure_updates()
         try:
             due = updates.due(updates.preferences(self.paths))
         except (OSError, ValueError):
@@ -463,6 +537,8 @@ class Controller(QObject):
             self.checkForUpdates(automatic=True)
 
     def finish_update(self, restored):
+        from . import updates
+
         def complete(result, error):
             if not error:  # The file this window just installed and verified.
                 self._disk = {"fingerprint": result.get("fingerprint") or updates.installation().get("fingerprint"),
@@ -508,6 +584,7 @@ class Controller(QObject):
     @Slot()
     def installUpdate(self):
         # The file as it was reviewed; the engine refuses it if it has changed since.
+        updates = self._ensure_updates()
         release, target = self._update_release, self._offer_target
         if (self._update_work is not None or release is None or target.get("problem")
                 or self._state["update"]["status"] not in ("available", "error")):
@@ -521,6 +598,7 @@ class Controller(QObject):
 
     @Slot()
     def restorePrevious(self, retry=False):
+        updates = self._ensure_updates()
         current = self.disk_version()
         # A retry repeats the switch that was confirmed, never one to a copy shown later.
         reviewed = self._restore_approved if retry else self._state["update"]["previous"]
@@ -570,6 +648,7 @@ class Controller(QObject):
 
     @Slot()
     def discardPrevious(self):
+        updates = self._ensure_updates()
         if self._update_work is not None or self._state["update"]["status"] == "working":
             return
 
@@ -584,6 +663,7 @@ class Controller(QObject):
 
     @Slot(bool)
     def setAutomaticUpdates(self, enabled):
+        updates = self._ensure_updates()
         try:
             preference = updates.save_preferences(self.paths, automatic=bool(enabled))
         except (OSError, ValueError) as exc:
@@ -605,6 +685,7 @@ class Controller(QObject):
         """Called after the event loop and workers have stopped."""
         if self.relaunch_arguments is None or not self._update_target.get("path"):
             return
+        updates = self._ensure_updates()
         try:
             updates.relaunch(self._update_target, self.relaunch_arguments)
         except OSError as exc:
@@ -617,7 +698,7 @@ class Controller(QObject):
         if "scanning" in self._reads:
             self._refresh_pending = True
             return
-        original = copy.deepcopy(self._state["applied"])
+        original = _clone_profile(self._state["applied"])
         revision = self._revision
         if not background:
             self._review = None
@@ -626,17 +707,24 @@ class Controller(QObject):
         def complete(result):
             # Never replace a draft edited while inventory was in flight.
             keep = self._state["pending"] or revision != self._revision
-            profile = copy.deepcopy(self._state["profile"] if keep else result["profile"])
-            self.publish(overview=result, applied=copy.deepcopy(result["profile"]), profile=profile,
-                         hasApplied=self.paths.profile.exists())
+            profile = _clone_profile(self._state["profile"] if keep else result["profile"])
             managed = {item["id"] for item in result["components"] if item["managed"]}
-            self.publish(activation=[guide for guide in self._state["activation"] if guide["id"] in managed])
+            published = {
+                "overview": result,
+                "applied": _clone_profile(result["profile"]),
+                "profile": profile,
+                "hasApplied": self.paths.profile.exists(),
+                "activation": [guide for guide in self._state["activation"] if guide["id"] in managed],
+            }
             if self._inventory_loaded and keep and not background:
-                self.publish(notice="Desktop checked. Pending choices kept.")
+                published["notice"] = "Desktop checked. Pending choices kept."
             self._inventory_loaded = True
-            if original != result["profile"] and not keep:
+            should_preview = original != result["profile"] and not keep
+            if should_preview:
                 self.invalidate_preview()
-                self.publish(palette={})
+                published["palette"] = {}
+            self.publish(**published)
+            if should_preview:
                 self.timer.start()
             if self._refresh_pending:
                 self._refresh_pending = False
@@ -644,13 +732,22 @@ class Controller(QObject):
 
         def failed(error):
             if not self._state["error"]:
+                from . import presentation
+
                 self.publish(error=error, problem=presentation.problem("refresh", error))
 
-        self.read("scanning", lambda: service.overview(self.paths), complete, failed)
+        def operation():
+            from . import service
+
+            return service.overview(self.paths)
+
+        self.read("scanning", operation, complete, failed)
 
     def edit(self, profile):
         if self._state["busy"] or not self._state["loaded"]:
             return
+        from . import service
+
         self._review = None
         self.invalidate_preview()
         self.publish(profile=service.validate_profile(profile), review={}, palette={},
@@ -661,26 +758,29 @@ class Controller(QObject):
     def setOption(self, key, value):
         if key not in ("mode", "polarity", "wallpaper"):
             return
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         profile[key] = value
         self.edit(profile)
 
     @Slot(bool)
     def setWallpaperEnabled(self, enabled):
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         profile["set_wallpaper"] = enabled
         self.edit(profile)
 
     @Slot(bool)
     def setWallpaperRestore(self, enabled):
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         profile["restore_wallpaper"] = enabled
         self.edit(profile)
 
     def remember(self, key, value):
+        from . import navigation
+
         try:
+            nav = self._navigation_state()
             navigation.save(self.paths, key, value)
-            self._navigation[key] = value
+            nav[key] = value
         except (OSError, ValueError) as exc:
             self.publish(notice=f"Navigation could not be remembered: {exc}")
 
@@ -688,7 +788,7 @@ class Controller(QObject):
     def chooseWallpaper(self, url):
         if self._state["busy"] or not self._state["loaded"]:
             return
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         profile["wallpaper"] = QUrl(url).toLocalFile()
         self.edit(profile)
         self.remember("wallpaper", profile["wallpaper"])
@@ -701,7 +801,7 @@ class Controller(QObject):
         if wallpaper_path and not Path(wallpaper_path).is_file():
             self.publish(notice=f"{Path(wallpaper_path).name} is no longer available. Choose another image.")
             return
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         profile["wallpaper"] = wallpaper_path
         if polarity in ("dark", "light"):
             profile["polarity"] = polarity
@@ -722,7 +822,7 @@ class Controller(QObject):
         self._folder_revision += 1
         self.publish(error="", problem={}, notice="")
         revision = self._folder_revision
-        recursive = self._navigation.get("recursive", "false") == "true"
+        recursive = self._navigation_state().get("recursive", "false") == "true"
         # One active listing and a latest pending folder, never an unbounded queue.
         self._next_folder = (local, remember, recursive, revision)
         if "folderLoading" not in self._reads:
@@ -735,6 +835,7 @@ class Controller(QObject):
         def complete(result):
             if revision == self._folder_revision:
                 self._folder = result
+                self._folder_cache = None
                 self.folderChanged.emit()
                 self.watch(result["directories"])
                 if remember:
@@ -743,17 +844,25 @@ class Controller(QObject):
                 self.load_folder()
         def failed(error):
             if revision == self._folder_revision and not self._state["error"]:
+                from . import presentation
+
                 self.publish(error=error, problem=presentation.problem("folder", error))
             if self._next_folder is not None:
                 self.load_folder()
-        self.read("folderLoading", lambda: library.scan(local, recursive=recursive,
-                  cancelled=lambda: revision != self._folder_revision or self._closing), complete, failed)
+        def operation():
+            from . import library
+
+            return library.scan(local, recursive=recursive,
+                                cancelled=lambda: revision != self._folder_revision or self._closing)
+        self.read("folderLoading", operation, complete, failed)
 
     def watch(self, directories):
         wanted = set(directories)
         if self.watcher is None:
             if not wanted:
                 return
+            from PySide6.QtCore import QFileSystemWatcher
+
             self.watcher = QFileSystemWatcher(self)
             self.watcher.directoryChanged.connect(self.folderTouched)
         watched = set(self.watcher.directories())
@@ -787,19 +896,24 @@ class Controller(QObject):
                 return
             self.folderRefreshing.emit()
             self._folder = result
+            self._folder_cache = None
             self.folderChanged.emit()
 
         def failed(error):
             if current():
                 self.watch([])
                 self.publish(notice=f"{folder['path']} can no longer be read. The list shows its last contents.")
-        self.read("folderRefreshing", lambda: library.scan(folder["path"], recursive=folder["recursive"],
-                  cancelled=lambda: not current()), complete, failed)
+        def operation():
+            from . import library
+
+            return library.scan(folder["path"], recursive=folder["recursive"], cancelled=lambda: not current())
+        self.read("folderRefreshing", operation, complete, failed)
 
     @Slot(str)
     def searchImages(self, text):
         if text != self._search:
             self._search = text
+            self._folder_cache = None
             self.folderChanged.emit()
 
     @Slot(bool)
@@ -819,12 +933,14 @@ class Controller(QObject):
         if not choices:
             self.publish(notice="Only this image matches. Choose another folder or change the search." if images else "No images match. Choose a folder or change the search.")
             return
+        import random
+
         self.chooseWallpaper(random.choice(choices)["fileUrl"])
 
     @Slot()
     def discardDraft(self):
         if not self._state["busy"]:
-            self.edit(copy.deepcopy(self._state["applied"]))
+            self.edit(_clone_profile(self._state["applied"]))
 
     @Slot()
     def explainBusyClose(self):
@@ -844,19 +960,24 @@ class Controller(QObject):
         if self._state["busy"] or not self._state["loaded"]:
             return
         if selected:
+            def operation():
+                from . import presentation
+
+                return presentation.connection(self.paths, component)
+
             def complete(info):
                 if info["blocked"] or info["linked"] or info["existingColors"]:
                     self.publish(connection=dict(info, continueReview=False), review={})
                 else:
                     self.select_ready(component)
-            self.start(lambda: presentation.connection(self.paths, component), complete, context="review")
+            self.start(operation, complete, context="review")
         else:
-            profile = copy.deepcopy(self._state["profile"])
+            profile = _clone_profile(self._state["profile"])
             profile["components"] = [c for c in profile["components"] if c != component]
             self.edit(profile)
 
     def select_ready(self, component):
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         profile["components"] = sorted(set(profile["components"]) | {component})
         self.edit(profile)
 
@@ -866,7 +987,7 @@ class Controller(QObject):
         if (not info or self._state["busy"] or info["blocked"]
                 or info["linked"] and not local_copy or info["existingColors"] and not replace_colors):
             return
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         profile["components"] = sorted(set(profile["components"]) | {info["id"]})
         profile["resolutions"][info["id"]] = {
             "symlink": "detach" if info["linked"] and local_copy else "preserve",
@@ -888,14 +1009,19 @@ class Controller(QObject):
     def preview(self):
         if not self._state["loaded"] or self._state["busy"] or self._closing:
             return
-        self._pending_preview = (self._revision, copy.deepcopy(self._state["profile"]))
+        self._pending_preview = (self._revision, _clone_profile(self._state["profile"]))
         if self._preview_work is None:
             self.run_preview()
 
     def run_preview(self):
         revision, profile = self._pending_preview
         self._pending_preview = None
-        work = Work(lambda: theme.palette(profile, cached=True))
+        def operation():
+            from . import theme
+
+            return theme.palette(profile, cached=True)
+
+        work = Work(operation)
         self._preview_work = work
         self.publish(previewing=True)
 
@@ -903,6 +1029,8 @@ class Controller(QObject):
             self._preview_work = None
             if revision == self._revision and not self._closing:
                 if error:
+                    from . import presentation
+
                     self.publish(palette={}, error=error, problem=presentation.problem("preview", error))
                 else:
                     self.publish(palette=result)
@@ -917,9 +1045,11 @@ class Controller(QObject):
     def review(self):
         if not self._state["loaded"]:
             return
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
 
         def operation():
+            from . import inventory, presentation, service
+
             discovered = inventory.discover(self.paths, components=profile["components"])
             for component in profile["components"]:
                 info = presentation.connection(self.paths, component, discovered=discovered)
@@ -936,6 +1066,8 @@ class Controller(QObject):
                 self._review = None
                 self.publish(connection=result["connection"], review={})
                 return
+            from . import activation, appearance, presentation, wallpaper
+
             plan = result["plan"]
             self._review = ("apply", plan)
             files = [dict(item, label=presentation.describe_file(self.paths, item)) for item in plan["changes"]]
@@ -954,7 +1086,14 @@ class Controller(QObject):
 
     @Slot(str, bool)
     def reviewUndo(self, ident, recover):
+        def operation():
+            from . import changes
+
+            return changes.review_undo(self.paths, ident, recover=recover)
+
         def complete(plan):
+            from . import activation, appearance, presentation, wallpaper
+
             self._review = ("undo", plan)
             files = [dict(item, label=presentation.describe_file(self.paths, item)) for item in plan["changes"]]
             if plan.get("wallpaper_action"):
@@ -975,7 +1114,7 @@ class Controller(QObject):
                                  "changes": files,
                                  "summary": summary,
                                  "warnings": []})
-        self.start(lambda: changes.review_undo(self.paths, ident, recover=recover), complete, context="restore")
+        self.start(operation, complete, context="restore")
 
     @Slot()
     def cancelReview(self):
@@ -996,15 +1135,19 @@ class Controller(QObject):
 
         def operation():
             if kind == "apply":
+                from . import service
+
                 result = service.apply_reviewed(self.paths, plan)
-            elif kind == "launcher":
+                return result, service.overview(self.paths)
+            if kind == "launcher":
                 from . import launcher
 
                 result = launcher.apply_reviewed(self.paths, plan)
                 return result, None
-            else:
-                result = changes.undo(self.paths, plan["transaction"],
-                                      recover=plan["recover"], reviewed=plan)
+            from . import changes, service
+
+            result = changes.undo(self.paths, plan["transaction"],
+                                  recover=plan["recover"], reviewed=plan)
             return result, service.overview(self.paths)
 
         def complete(value):
@@ -1013,9 +1156,11 @@ class Controller(QObject):
                 self.publish(review={}, notice="Interrupted menu change recovered." if result["operation"] == "recover" else "Application menu entry removed." if result["operation"] == "remove" else "Application menu entry updated.")
                 self.refreshLauncher()
                 return
+            from . import presentation
+
             self.invalidate_preview()
-            self.publish(overview=overview, profile=copy.deepcopy(overview["profile"]),
-                         applied=copy.deepcopy(overview["profile"]), hasApplied=self.paths.profile.exists(),
+            self.publish(overview=overview, profile=_clone_profile(overview["profile"]),
+                         applied=_clone_profile(overview["profile"]), hasApplied=self.paths.profile.exists(),
                          review={}, palette={}, exportText="", activation=presentation.activation_guidance(
                              overview["profile"], result.get("activation", []), plan.get("configuration") if kind == "apply" else None),
                          notice=("Configuration saved. Some automatic color updates failed; see activation details."
@@ -1031,8 +1176,10 @@ class Controller(QObject):
         if self._state["busy"]:
             return
         self.publish(exportText="", exportComponent="")
-        profile = copy.deepcopy(self._state["profile"])
+        profile = _clone_profile(self._state["profile"])
         def operation():
+            from . import theme
+
             value = theme.palette(profile)
             return value, theme.render(component, value)
 
@@ -1101,6 +1248,8 @@ class Controller(QObject):
         self._closing = True
         self.rescan_timer.stop()
         if self.watcher is not None:
+            import shiboken6
+
             # Destroy it now: left to garbage collection, PySide can free it
             # twice and corrupt the heap.
             self.watcher.directoryChanged.disconnect(self.folderTouched)

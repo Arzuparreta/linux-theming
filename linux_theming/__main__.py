@@ -1,5 +1,6 @@
 """Launch the local desktop control center."""
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -77,21 +78,12 @@ def main():
 
     started = time.perf_counter()
 
-    try:
-        from PySide6.QtGui import QGuiApplication, QIcon
-        from PySide6.QtQml import QQmlApplicationEngine
-        from PySide6.QtQuickControls2 import QQuickStyle
-    except ImportError:
-        raise SystemExit("The GUI needs PySide6. Use the AppImage or install the documented GUI dependencies.") from None
-
     from . import instance
-    from .gui import Controller
     from .paths import Paths
-    from .resources import main_url
 
     claimed = None
     if not diagnostic:
-        # Before any window exists: a second launch only hands over navigation.
+        # Before importing Qt: a second launch hands over navigation over the socket and exits.
         claimed = instance.claim(Paths.current(), intent)
         if claimed.role == "forwarded":
             if claimed.message:
@@ -103,7 +95,20 @@ def main():
         if claimed.role == "standalone" and claimed.message:
             print(claimed.message, file=sys.stderr)
 
-    QQuickStyle.setStyle("Basic")
+    # Bundled QML only includes the Basic style; override any host style variable.
+    os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"
+
+    try:
+        from PySide6.QtGui import QGuiApplication, QIcon
+        from PySide6.QtQml import QQmlApplicationEngine
+    except ImportError:
+        if claimed is not None:
+            claimed.release()
+        raise SystemExit("The GUI needs PySide6. Use the AppImage or install the documented GUI dependencies.") from None
+
+    from .gui import Controller
+    from .resources import main_url
+
     app = QGuiApplication(sys.argv)
     app.setApplicationName("Linux Theming")
     app.setOrganizationName("linux-theming")

@@ -67,25 +67,12 @@ Rectangle {
                     group.picked(modelData.value)
                     checked = Qt.binding(function() { return group.current === option.modelData.value })
                 }
-                contentItem: Item {
-                    implicitWidth: content.implicitWidth
-                    implicitHeight: content.implicitHeight
-                    RowLayout {
-                        id: content
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Icon {
-                            visible: !!option.modelData.icon
-                            name: option.modelData.icon || ""
-                            size: 15
-                            color: !option.enabled ? Theme.disabled : option.checked ? Theme.accent : Theme.textMuted
-                        }
-                        Text {
-                            text: option.text
-                            font: option.font
-                            color: !option.enabled ? Theme.disabled : option.checked ? Theme.text : Theme.textMuted
-                        }
-                    }
+                contentItem: Text {
+                    text: option.text
+                    font: option.font
+                    color: !option.enabled ? Theme.disabled : option.checked ? Theme.text : Theme.textMuted
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
                     radius: Theme.radius - 2

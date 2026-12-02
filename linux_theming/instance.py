@@ -223,16 +223,25 @@ def claim(paths, request="show", *, environ=None, timeout=5.0):
     """
     env = os.environ if environ is None else environ
     try:
-        import PySide6.QtNetwork  # noqa: F401  (bundled availability check)
-        from PySide6.QtCore import QLockFile
-    except ImportError:
-        return Claim("standalone", "Qt networking is unavailable; this launch runs on its own.")
-    try:
         place = endpoint(paths, env)
     except Unavailable as exc:
         return Claim("standalone", str(exc))
     token = env.get("XDG_ACTIVATION_TOKEN", "")
     data = request_message(request, token=token)
+    # Fast path for a running primary: hand off over the Unix socket before importing Qt.
+    try:
+        reply = _forward(place["socket"], data, timeout)
+    except (FileNotFoundError, ConnectionRefusedError):
+        pass
+    except (OSError, ValueError):
+        return Claim("unresponsive", _unresponsive())
+    else:
+        return Claim("forwarded", _forwarded(reply), reply=reply)
+    try:
+        import PySide6.QtNetwork  # noqa: F401  (bundled availability check)
+        from PySide6.QtCore import QLockFile
+    except ImportError:
+        return Claim("standalone", "Qt networking is unavailable; this launch runs on its own.")
     lock = QLockFile(os.fspath(place["lock"]))
     lock.setStaleLockTime(0)  # Stale only when the recorded process no longer exists.
     deadline = time.monotonic() + timeout

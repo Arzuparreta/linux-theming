@@ -1,12 +1,12 @@
 """Small Qt-owned navigation state, separate from reviewed desktop profiles."""
 from PySide6.QtCore import QSettings
 
-from . import changes
+from .paths import safe_parents
 
 
 def settings(paths):
     path = paths.config / "linux-theming" / "navigation.ini"
-    changes.safe_parents(path, paths.config)
+    safe_parents(path, paths.config)
     if path.is_symlink():
         raise ValueError(f"Navigation settings is a symlink: {path}")
     result = QSettings(str(path), QSettings.IniFormat)
